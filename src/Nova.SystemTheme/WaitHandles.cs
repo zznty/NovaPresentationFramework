@@ -7,9 +7,10 @@ namespace Nova.SystemTheme;
 /// Managed replacement for kernel32 <c>WaitForMultipleObjectsEx</c> (bAlertable: false),
 /// which WindowsBase's <c>NonPumpingSynchronizationContext</c> P/Invokes and which cannot
 /// resolve on Linux. Semantics mirror the Windows call exactly: block until the handles are
-/// signaled or the timeout elapses, never pump a message pipe (the call site is the
-/// non-pumping context by design). If a future host needs message-pipe pumping during a
-/// wait, add a pump hook here — do not hand-roll waits at the call sites.
+/// signaled or the timeout elapses, never pump a message pipe and never notify a
+/// synchronization context (the call site is the non-pumping context by design, so
+/// re-entering it recurses without bound). If a future host needs message-pipe pumping
+/// during a wait, add a pump hook here — do not hand-roll waits at the call sites.
 /// </summary>
 [PublicAPI]
 public static class WaitHandles
@@ -43,40 +44,36 @@ public static class WaitHandles
                 wrappers[i] = new RawWaitHandle(handles[i]);
             }
 
-            // NOTE: never call WaitHandle.WaitAll/WaitAny here — their per-handle WaitOne
-            // path goes through WaitOneNoCheck which can re-enter this same WaitMultiple
-            // (the WindowsBase Wait replacement), causing unbounded recursion. A
-            // ZERO-timeout probe is terminal (returns immediately, no wait machinery
-            // recursion); this loop owns the blocking.
-            var deadline = millisecondsTimeout < 0 ? -1 : Environment.TickCount + millisecondsTimeout;
-            bool[] signaled = new bool[handles.Length];
-            int signaledCount = 0;
-            while (true)
+            // WaitHandle.WaitOne/WaitAny/WaitAll consult SynchronizationContext.Current and
+            // forward to its Wait override when it requires wait notification. The caller of
+            // this method is exactly such an override — WPF's ReaderWriterLockWrapper swaps in
+            // NonPumpingSynchronizationContext for the duration of a lock acquisition and the
+            // CLR then routes every wait on that thread here — so any wait performed while the
+            // context is still installed re-enters this method and recurses until the stack
+            // dies: WaitMultiple -> WaitOneNoCheck -> context.Wait -> WaitMultiple.
+            // Swapping the context out for the duration reproduces the Win32 contract this shim
+            // stands in for (WaitForMultipleObjectsEx neither pumps nor notifies) and lets the
+            // CLR take its plain blocking kernel path.
+            SynchronizationContext? context = SynchronizationContext.Current;
+            if (context is not null)
             {
-                for (int i = 0; i < wrappers.Length; i++)
-                {
-                    if (!signaled[i] && wrappers[i].WaitOne(0))
-                    {
-                        signaled[i] = true;
-                        signaledCount++;
-                        if (!waitAll)
-                        {
-                            return i;
-                        }
-                    }
-                }
+                SynchronizationContext.SetSynchronizationContext(null);
+            }
 
-                if (waitAll && signaledCount == wrappers.Length)
+            try
+            {
+                // Win32 result values: WaitAny returns the signaled index, WaitAll returns
+                // WAIT_OBJECT_0 (0) — both return WAIT_TIMEOUT (WaitHandle.WaitTimeout).
+                return waitAll
+                    ? (WaitHandle.WaitAll(wrappers, millisecondsTimeout) ? 0 : WaitHandle.WaitTimeout)
+                    : WaitHandle.WaitAny(wrappers, millisecondsTimeout);
+            }
+            finally
+            {
+                if (context is not null)
                 {
-                    return 0;
+                    SynchronizationContext.SetSynchronizationContext(context);
                 }
-
-                if (deadline >= 0 && Environment.TickCount >= deadline)
-                {
-                    return WaitHandle.WaitTimeout;
-                }
-
-                Thread.Sleep(1);
             }
         }
         finally
