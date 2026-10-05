@@ -1,5 +1,5 @@
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
-index b7a5f4d..71c4b71 100644
+index 88de6bb..edc7287 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
 @@ -1,4 +1,4 @@
@@ -90,7 +90,7 @@ index b7a5f4d..71c4b71 100644
  
      /// <summary>
      ///  Get text from Clipboard.
-@@ -203,12 +266,29 @@
+@@ -203,12 +266,35 @@
      {
          if (!OperatingSystem.IsWindows())
          {
@@ -107,8 +107,14 @@ index b7a5f4d..71c4b71 100644
 +    private static void SetFileDropListLinux(StringCollection fileDropList)
 +    {
 +        System.Text.StringBuilder uriList = new();
-+        foreach (string path in fileDropList)
++        foreach (string? path in fileDropList)
 +        {
++            // StringCollection may hold nulls/empties; Path.GetFullPath rejects both.
++            if (string.IsNullOrEmpty(path))
++            {
++                continue;
++            }
++
 +            uriList.Append(new Uri(Path.GetFullPath(path)).AbsoluteUri).Append("\r\n");
 +        }
 +
@@ -121,7 +127,7 @@ index b7a5f4d..71c4b71 100644
      private static void SetFileDropListCore(StringCollection fileDropList)
      {
          ClipboardCore.SetFileDropList(fileDropList);
-@@ -220,9 +300,29 @@
+@@ -220,9 +306,29 @@
      public static void SetImage(BitmapSource image)
      {
          ArgumentNullException.ThrowIfNull(image);
@@ -151,7 +157,7 @@ index b7a5f4d..71c4b71 100644
      /// <summary>
      ///  Set the text data to Clipboard.
      /// </summary>
-@@ -348,8 +448,24 @@
+@@ -348,8 +454,24 @@
      {
          if (!OperatingSystem.IsWindows())
          {

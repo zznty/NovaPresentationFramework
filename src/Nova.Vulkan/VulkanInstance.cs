@@ -64,7 +64,7 @@ public sealed class VulkanInstance : IDisposable
 
     private unsafe void CreateInstance()
     {
-        List<string> enabledLayers = new(1);
+        List<string> enabledLayers = [with(1)];
         List<string> enabledExtensions = [.. Options.ExtraInstanceExtensions];
         if (Options.Validation == ValidationMode.Enabled)
         {

@@ -217,7 +217,7 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
 
             {
                 FcFontSetNative* set = (FcFontSetNative*)fontSet;
-                HashSet<string> seen = new(StringComparer.Ordinal);
+                HashSet<string> seen = [with(StringComparer.Ordinal)];
                 int written = 0;
                 for (int i = 0; i < set->NFont && written < destination.Length; i++)
                 {

@@ -111,7 +111,7 @@ public static class TransitionParser
         ArgumentNullException.ThrowIfNull(delays);
         ArgumentNullException.ThrowIfNull(timings);
         int count = Math.Max(properties.Count, Math.Max(durations.Count, Math.Max(delays.Count, timings.Count)));
-        List<CssTransition> result = new(count);
+        List<CssTransition> result = [with(count)];
         for (int i = 0; i < count; i++)
         {
             result.Add(new CssTransition(

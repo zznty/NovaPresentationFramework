@@ -14,7 +14,7 @@ public sealed class DesktopPalette(
     int? accentColorRef,
     bool? isDark)
 {
-    private readonly Dictionary<int, int> _colors = new(colors);
+    private readonly Dictionary<int, int> _colors = [with(colors)];
 
     /// <summary>Colors keyed by <see cref="SystemColorIndex"/>, values in Win32 COLORREF format.</summary>
     public IReadOnlyDictionary<int, int> Colors => _colors;

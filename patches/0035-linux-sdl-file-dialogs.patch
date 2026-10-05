@@ -2,7 +2,7 @@ diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/
 index f6426d7..e649a0f 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs
-@@ -59,6 +59,11 @@ public abstract class CommonDialog
+@@ -59,6 +59,11 @@
                  throw new InvalidOperationException(SR.CantShowModalOnNonInteractive);
              }
  
@@ -14,7 +14,7 @@ index f6426d7..e649a0f 100644
              // Call GetActiveWindow to retrieve the window handle to the active window
              // attached to the calling thread's message queue.  We'll set the owner of
              // the common dialog to this handle.
-@@ -108,6 +113,25 @@ public abstract class CommonDialog
+@@ -108,6 +113,25 @@
              }
          }
  
@@ -41,7 +41,7 @@ index f6426d7..e649a0f 100644
          ///  Runs a common dialog box, with the owner as the given Window
          /// </summary>
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
-index 22ade30..47795ae 100644
+index 22ade30..efeed16 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
 @@ -8,6 +8,7 @@
@@ -52,23 +52,22 @@ index 22ade30..47795ae 100644
  
  // There are THREE definitions of HRESULT. Two in ErrorCodes, and one in wgx_render.cs.
  // wgx_render.cs wins if we don't explicitly define it here.
-@@ -292,6 +293,57 @@ protected override bool RunDialog(IntPtr hwndOwner)
-         //---------------------------------------------------
+@@ -293,6 +294,57 @@
          #region Internal Methods
  
-+        /// <summary>
+         /// <summary>
 +        ///  The Linux dialog runner: starts the SDL dialog (the XDG Desktop Portal), pumps a
 +        ///  nested dispatcher frame until it completes, then applies the managed state — the
 +        ///  item names and the FileOk cancellation hook. Returns the session on success so
 +        ///  the concrete dialog can post-process; <see langword="null"/> on error, cancel, or
 +        ///  a canceled FileOk.
 +        /// </summary>
-+        private protected Nova.SdlSource.FileDialogSession? ShowDialogLinuxCore(
++        private protected Nova.SdlSource.FileDialogSession ShowDialogLinuxCore(
 +            Nova.SdlSource.FileDialogKind kind,
-+            Nova.SdlSource.FileDialogFilter[]? filters,
++            Nova.SdlSource.FileDialogFilter[] filters,
 +            bool allowMany)
 +        {
-+            Nova.SdlSource.SdlPresentationSource? source = Nova.SdlSource.SdlPresentationSource.FromActiveWindow();
++            Nova.SdlSource.SdlPresentationSource source = Nova.SdlSource.SdlPresentationSource.FromActiveWindow();
 +            if (source is null)
 +            {
 +                // No window exists to own the dialog (and no event pump to finish it).
@@ -107,14 +106,15 @@ index 22ade30..47795ae 100644
 +        }
 +
 +
-         /// <summary>
++        /// <summary>
          ///  Returns the state of the given options flag.
          /// </summary>
+         internal bool GetOption(FOS option)
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/FileDialog.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/FileDialog.cs
-index 1e6eacf..7bbce23 100644
+index 1e6eacf..c3fba55 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/FileDialog.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/FileDialog.cs
-@@ -68,6 +68,97 @@ private protected FileDialog()
+@@ -68,6 +68,97 @@
          ///  implementation of Reset() if they choose to
          ///  override this function.
          /// </summary>
@@ -129,7 +129,7 @@ index 1e6eacf..7bbce23 100644
 +                ? Nova.SdlSource.FileDialogKind.Save
 +                : Nova.SdlSource.FileDialogKind.Open;
 +            bool allowMany = this is OpenFileDialog { Multiselect: true };
-+            Nova.SdlSource.FileDialogSession? session = ShowDialogLinuxCore(kind, BuildLinuxFilters(), allowMany);
++            Nova.SdlSource.FileDialogSession session = ShowDialogLinuxCore(kind, BuildLinuxFilters(), allowMany);
 +            if (session is null)
 +            {
 +                return false;
@@ -163,7 +163,7 @@ index 1e6eacf..7bbce23 100644
 +        }
 +
 +        /// <summary>Maps the WPF Filter string ("Label|*.ext1;*.ext2|...") to SDL filters.</summary>
-+        private Nova.SdlSource.FileDialogFilter[]? BuildLinuxFilters()
++        private Nova.SdlSource.FileDialogFilter[] BuildLinuxFilters()
 +        {
 +            if (string.IsNullOrEmpty(Filter))
 +            {
@@ -213,10 +213,10 @@ index 1e6eacf..7bbce23 100644
          {
              base.Reset();
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/OpenFolderDialog.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/OpenFolderDialog.cs
-index 52afb3a..2a1abd2 100644
+index 52afb3a..e8eca9a 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/OpenFolderDialog.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/OpenFolderDialog.cs
-@@ -55,6 +55,18 @@ public OpenFolderDialog() : base()
+@@ -55,6 +55,18 @@
          /// <summary>
          ///  Resets all properties to their default values.
          /// </summary>
@@ -225,7 +225,7 @@ index 52afb3a..2a1abd2 100644
 +        /// </summary>
 +        internal bool? ShowDialogLinux()
 +        {
-+            Nova.SdlSource.FileDialogSession? session = ShowDialogLinuxCore(
++            Nova.SdlSource.FileDialogSession session = ShowDialogLinuxCore(
 +                Nova.SdlSource.FileDialogKind.Folder,
 +                null,
 +                Multiselect);

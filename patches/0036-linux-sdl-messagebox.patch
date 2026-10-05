@@ -1,8 +1,8 @@
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/MessageBox.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/MessageBox.cs
-index 609e9a2..fe3dafd 100644
+index 609e9a2..f644bf8 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/MessageBox.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/MessageBox.cs
-@@ -413,9 +413,7 @@ internal static MessageBoxResult ShowCore(
+@@ -413,9 +413,7 @@
              //MessageBoxResult result = Win32ToMessageBoxResult(SafeNativeMethods.MessageBox(new HandleRef(owner, handle), messageBoxText, caption, style));
              if (!OperatingSystem.IsWindows())
              {
@@ -13,7 +13,7 @@ index 609e9a2..fe3dafd 100644
              }
  
              MessageBoxResult result = Win32ToMessageBoxResult (UnsafeNativeMethods.MessageBox (new HandleRef (null, owner), messageBoxText, caption, style));
-@@ -426,6 +424,88 @@ internal static MessageBoxResult ShowCore(
+@@ -426,6 +424,88 @@
              return result;
          }
  
@@ -40,7 +40,7 @@ index 609e9a2..fe3dafd 100644
 +                return defaultResult;
 +            }
 +
-+            Nova.SdlSource.SdlPresentationSource? source = Nova.SdlSource.SdlPresentationSource.FromHandleOrActive(owner);
++            Nova.SdlSource.SdlPresentationSource source = Nova.SdlSource.SdlPresentationSource.FromHandleOrActive(owner);
 +            if (source is null)
 +            {
 +                return defaultResult;

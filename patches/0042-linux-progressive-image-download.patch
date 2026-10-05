@@ -2,7 +2,7 @@ diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/
 index 6e9cc86..a5f8298 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs
-@@ -296,7 +296,45 @@ out safeFilehandle
+@@ -296,7 +296,45 @@
                      );
              }
  
@@ -49,11 +49,10 @@ index 6e9cc86..a5f8298 100644
  
              // Find out the decoder type and wrap it appropriately and return that
              if (MILGuidData.GUID_ContainerFormatBmp == clsId)
-@@ -439,6 +477,64 @@ out safeFilehandle
-             return decoder;
+@@ -440,6 +478,64 @@
          }
  
-+        /// <summary>
+         /// <summary>
 +        /// Wraps a managed progressive decoder token (created by Nova.Imaging) in the
 +        /// concrete BitmapDecoder subclass. Used by LateBoundBitmapDecoder when the first
 +        /// progressive frame arrives — there is no stream to decode, the handle IS the
@@ -111,10 +110,11 @@ index 6e9cc86..a5f8298 100644
 +            }
 +        }
 +
-         /// <summary>
++        /// <summary>
          /// Create a BitmapDecoder from a Uri with the specified BitmapCreateOptions and
          /// BitmapCacheOption
-@@ -1370,7 +1466,7 @@ private static System.IO.Stream GetSeekableStream(System.IO.Stream bitmapStream)
+         /// </summary>
+@@ -1370,7 +1466,7 @@
          /// (the UnknownBitmapDecoder path, which still works because the pixels are already
          /// decoded in memory).
          /// </summary>
@@ -124,21 +124,21 @@ index 6e9cc86..a5f8298 100644
              return containerFormat switch
              {
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDownload.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDownload.cs
-index 4f1d706..91f45d5 100644
+index 4f1d706..98185e2 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDownload.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDownload.cs
-@@ -34,6 +34,10 @@ internal class QueueEntry
+@@ -34,6 +34,10 @@
          internal string contentType;
          internal int lastPercent;
          internal WebRequest webRequest;
 +
 +        /// <summary>The current progressive frame (SDL-runtime downloads); replaced (and the
 +        /// previous one disposed) on each marshal, disposed on completion/failure.</summary>
-+        internal Nova.Imaging.ProgressiveFrame? progressiveFrame;
++        internal Nova.Imaging.ProgressiveFrame progressiveFrame;
      }
  
      #endregion
-@@ -132,23 +136,10 @@ Stream stream
+@@ -132,23 +136,10 @@
  
              if (!OperatingSystem.IsWindows())
              {
@@ -166,7 +166,7 @@ index 4f1d706..91f45d5 100644
              }
              else
              {
-@@ -212,7 +203,7 @@ Stream stream
+@@ -212,7 +203,7 @@
              {
                  if (!OperatingSystem.IsWindows())
                  {
@@ -175,7 +175,7 @@ index 4f1d706..91f45d5 100644
                  }
                  else
                  {
-@@ -234,32 +225,103 @@ Stream stream
+@@ -234,32 +225,103 @@
          }
  
          /// <summary>
@@ -298,7 +298,7 @@ index 4f1d706..91f45d5 100644
          }
  
          /// <summary>
-@@ -276,6 +338,27 @@ private static void BeginDownloadLinux(QueueEntry entry, Uri uri)
+@@ -276,6 +338,27 @@
              AutomaticDecompression = DecompressionMethods.None,
          });
  
@@ -330,7 +330,7 @@ diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/
 index 750a594..984d29f 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapImage.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapImage.cs
-@@ -884,6 +884,19 @@ private void OnDownloadCompleted(object sender, EventArgs e)
+@@ -884,6 +884,19 @@
          /// Called when download progress is made
          private void OnDownloadProgress(object sender, DownloadProgressEventArgs e)
          {
@@ -351,7 +351,7 @@ index 750a594..984d29f 100644
          }
  
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/LateBoundBitmapDecoder.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/LateBoundBitmapDecoder.cs
-index c8397d6..83359c8 100644
+index c8397d6..90c72a4 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/LateBoundBitmapDecoder.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/LateBoundBitmapDecoder.cs
 @@ -1,4 +1,4 @@
@@ -360,7 +360,7 @@ index c8397d6..83359c8 100644
  // The .NET Foundation licenses this file to you under the MIT license.
  
  using System.IO;
-@@ -328,6 +328,98 @@ internal object ProgressCallback(object arg)
+@@ -328,6 +328,98 @@
              return null;
          }
  
@@ -459,13 +459,13 @@ index c8397d6..83359c8 100644
          ///
          /// Called when an exception occurs
          ///
-@@ -363,6 +455,10 @@ internal override void SealObject()
+@@ -363,6 +455,10 @@
          /// Real decoder
          private BitmapDecoder _realDecoder;
  
 +        /// <summary>The concrete decoder once a progressive frame (or the download
 +        /// completion) has built it; null while only the placeholder exists.</summary>
-+        internal BitmapDecoder? RealDecoder => _realDecoder;
++        internal BitmapDecoder RealDecoder => _realDecoder;
 +
          /// <summary>
          /// the cache policy to use for web requests.

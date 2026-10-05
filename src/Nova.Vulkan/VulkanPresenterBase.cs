@@ -513,7 +513,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         ImageViewHandle colorView = GetColorView(imageIndex);
 
         EnsureVertexCapacity((nuint)(queue.Records.Count * 6 * sizeof(RasterVertex)));
-        List<DrawCommand> draws = new(queue.Records.Count);
+        List<DrawCommand> draws = [with(queue.Records.Count)];
         byte* vertexBase = (byte*)_vertexMapped;
         uint firstVertex = 0;
         foreach (QuadRecord record in queue.Records)

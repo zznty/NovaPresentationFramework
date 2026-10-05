@@ -10,7 +10,7 @@ namespace Nova.DesktopTheme;
 /// </summary>
 public sealed class IniFile
 {
-    private readonly Dictionary<string, string> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _entries = [with(StringComparer.OrdinalIgnoreCase)];
 
     private IniFile()
     {

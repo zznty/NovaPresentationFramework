@@ -1,5 +1,5 @@
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
-index cfc0f4f..1e8b7f3 100644
+index cfc0f4f..311958c 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
 @@ -1,4 +1,4 @@
@@ -8,7 +8,7 @@ index cfc0f4f..1e8b7f3 100644
  // The .NET Foundation licenses this file to you under the MIT license.
  
  //
-@@ -121,17 +121,20 @@ private ArrayList SaveSubStreams(UIElement element)
+@@ -121,17 +121,20 @@
                              MemoryStream byteStream = new MemoryStream();
  
                              bool success = false;
@@ -35,7 +35,7 @@ index cfc0f4f..1e8b7f3 100644
                              {
                                  #pragma warning disable SYSLIB0011 // BinaryFormatter is obsolete 
                                  this.Formatter.Serialize(byteStream, currentValue);
-@@ -153,6 +156,43 @@ private ArrayList SaveSubStreams(UIElement element)
+@@ -153,6 +156,43 @@
              return subStreams;
          }
  
@@ -61,7 +61,7 @@ index cfc0f4f..1e8b7f3 100644
 +        /// Isolated NRBF read: the <c>System.Formats.Nrbf</c> type reference lives here so
 +        /// the JIT never resolves it unless an NRBF journal entry is actually read.
 +        /// </summary>
-+        private static object? TryReadNrbf(MemoryStream dataStream)
++        private static object TryReadNrbf(MemoryStream dataStream)
 +        {
 +            try
 +            {
@@ -79,7 +79,7 @@ index cfc0f4f..1e8b7f3 100644
          private void SaveState(object node)
          {
              UIElement element = node as UIElement;
-@@ -249,19 +289,23 @@ private void LoadSubStreams(UIElement element, ArrayList subStreams)
+@@ -249,19 +289,23 @@
                      {
                          using MemoryStream dataStream = new(subStream._data);
  
