@@ -20,6 +20,9 @@
     <Project Path="src/Nova.Text/Nova.Text.csproj" />
     <Project Path="src/Nova.Vulkan/Nova.Vulkan.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Nova.Classification.Generator/Nova.Classification.Generator.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Nova.Classification.Tests/Nova.Classification.Tests.csproj" />
     <Project Path="tests/Nova.DesktopTheme.Tests/Nova.DesktopTheme.Tests.csproj" />

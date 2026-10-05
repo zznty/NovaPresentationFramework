@@ -2,7 +2,7 @@ namespace Nova.Classification.Tests;
 
 public sealed class ClassificationTests
 {
-    private static readonly ClassificationTables Tables = ClassificationTableBuilder.Build();
+    private static readonly ClassificationTables Tables = ClassificationTableBuilder.Tables;
 
     [Fact]
     public void LatinA_IsLatinStrongLeftLetterFastText_NotComplex()

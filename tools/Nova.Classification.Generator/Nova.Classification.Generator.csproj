@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>Generates the baked Nova.Classification Unicode tables from the system ICU.</Description>
+    <RootNamespace>Nova.Classification.Generator</RootNamespace>
+    <AssemblyName>Nova.Classification.Generator</AssemblyName>
+    <!-- ICU's version helpers take a byte* output buffer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <!-- A console tool, not a shipped library: AOT analysis of the run-time host adds nothing. -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <!-- Matches the samples' console-project convention (EnforceCodeStyleInBuild needs a doc file),
+         but CS1591 (undocumented public member) and CA1303 (localized literal) do not apply to an
+         internal hand-run tool. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CA1303</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Nova.Classification\Nova.Classification.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,15 +1,15 @@
 diff --git a/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/SafeNativeMethodsOther.cs b/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/SafeNativeMethodsOther.cs
-index 72d91fa..62c0268 100644
+index 72d91fa..fe9e977 100644
 --- a/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/SafeNativeMethodsOther.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/SafeNativeMethodsOther.cs
-@@ -107,6 +107,15 @@ public static int GetCaretBlinkTime()
+@@ -107,6 +107,15 @@
  
          public static unsafe bool GetStringTypeEx(uint locale, uint infoType, ReadOnlySpan<char> sourceString, Span<ushort> charTypes)
          {
 +            if (!OperatingSystem.IsWindows())
 +            {
 +                // The Win32 character-type tables classify per CT_CTYPE1/2/3; classify via
-+                // the ICU-backed Nova.Classification tables so word breaking
++                // the baked Nova.Classification tables so word breaking
 +                // (SelectionWordBreaker) works on Linux.
 +                Nova.Classification.CharTypeClassifier.GetStringType(infoType, sourceString, charTypes);
 +                return true;

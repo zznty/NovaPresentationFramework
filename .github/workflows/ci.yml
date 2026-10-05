@@ -23,11 +23,12 @@ env:
 jobs:
   build-test:
     name: Build + 19 suites + harness + pack (lavapipe)
-    # WHY ubuntu-26.04 (public preview), NOT ubuntu-latest:
-    # Nova.Classification pins ICU 78 versioned symbols (u_isupper_78, ...) via
-    # [LibraryImport("icuuc", EntryPoint="u_*_78")]. ubuntu-24.04 ships ICU 74
-    # (libicuuc.so.74) -> EntryPointNotFound at runtime. The 26.04 image ships
-    # libicu-dev 78.2. Revisit when ICU 78 lands elsewhere.
+    # ubuntu-26.04 (public preview) is no longer required. The ICU 78 version-band
+    # pin now lives in tools/Nova.Classification.Generator, which CI does not run:
+    # the tables it produces are committed and Nova.Classification.Tests validates
+    # them without touching ICU. The suites still need ICU, but only as .NET's
+    # globalization provider, where any band works — so ubuntu-24.04 is a downgrade
+    # candidate once re-validated end to end.
     runs-on: ubuntu-26.04
     timeout-minutes: 300
 
@@ -60,6 +61,9 @@ jobs:
           # mesa-vulkan-drivers provides lvp_icd.*.json (llvmpipe), libvulkan1
           # provides libvulkan.so.1. Text/graphics libs are listed explicitly
           # so the workflow never depends on an image's transitive deps.
+          # NOTE: libicu-dev is for .NET's own globalization provider, not for
+          # Nova.Classification — the ICU version-band pin lives in
+          # tools/Nova.Classification.Generator, which CI does not run.
           # The -dev packages are REQUIRED, not optional: the runtime
           # P/Invokes load UNVERSIONED names (fontconfig, freetype, harfbuzz,
           # vulkan, hunspell-1.7) and Ubuntu ships the unversioned .so

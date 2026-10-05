@@ -46,13 +46,18 @@ GDI present; replacing it is a Wine rewrite.
 
 ## Contributing
 
-Pull requests welcome. The two rules that keep the tree sound:
+Pull requests welcome. The three rules that keep the tree sound:
 
 1. `patches/verify-series.sh` must pass (`MATCH=N DIFFER=0`) — any edit under
    `third_party/dotnet-wpf` must be mirrored into the patch series, and never
    made directly against the submodule tree alone (see `patches/README.md`).
 2. The 19 suites + harness must stay green; run them sequentially with
    `SDL_VIDEODRIVER=offscreen` (the bootstrap `--tests --harness` does this).
+3. `src/Nova.Classification/Resources/*.json` are generated, committed,
+   embedded tables — the only Unicode data the runtime ships. Regenerate them
+   with `tools/Nova.Classification.Generator` (needs ICU 78); its `check`
+   switch fails when the committed files drift, and
+   `Nova.Classification.Tests` fails when they stop matching the readers.
 
 This is an experiment-first codebase: verification claims must be reproducible,
 not asserted.

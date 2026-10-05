@@ -844,9 +844,10 @@ workstream, 2026-08-20).
   Linux classification (WPFGallery port, 2026-08-26). A TextBox double-click
   crashed the app: the word selection drives `SelectionWordBreaker` →
   kernel32 `GetStringTypeEx` DllNotFound. The Linux branch delegates to
-  `Nova.Classification.CharTypeClassifier` (ICU-backed, `libicuuc` — the same
-  database the in-tree classification tables are generated from; degrades to
-  BCL Unicode tables when ICU is missing). Adds the
+  `Nova.Classification.CharTypeClassifier`, which reads the CT_CTYPE1/CT_CTYPE3
+  tables baked into its `CharTypes.json` resource (generated from ICU 78 / Unicode
+  17 by `tools/Nova.Classification.Generator`; see `src/Nova.Classification`).
+  Adds the
   `Nova.Classification` ProjectReference to WindowsBase (the shared
   `SafeNativeMethodsOther.cs` compiles there; PresentationFramework calls
   the WindowsBase method). Multi-owner addition to
