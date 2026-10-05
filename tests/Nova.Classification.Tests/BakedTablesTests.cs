@@ -103,8 +103,9 @@ public sealed class BakedTablesTests
     }
 
     [Theory]
-    [InlineData('あ', C3Hiragana)]
-    [InlineData('漢', C3Ideograph)]
+    [InlineData('あ', C3Hiragana | C3Fullwidth)]
+    [InlineData('ア', C3Katakana | C3Fullwidth)]
+    [InlineData('漢', C3Ideograph | C3Fullwidth)]
     [InlineData('\u0301', C3NonSpacing | C3Diacritic)]
     [InlineData('\u0640', C3Kashida)]
     public void Ctype3_ClassifiesNonLatin(char value, ushort expected)
@@ -113,33 +114,35 @@ public sealed class BakedTablesTests
     }
 
     /// <summary>
-    /// U+30A2 (katakana) and U+FF66 (halfwidth katakana) currently decode to no bits at all.
+    /// Halfwidth katakana carries C3_HALFWIDTH | C3_KATAKANA, and fullwidth forms C3_FULLWIDTH.
     /// </summary>
-    /// <remarks>
-    /// This preserves pre-existing behaviour of <c>CharTypeClassifier</c>, not correct Win32
-    /// semantics: the generator's East Asian width constants map ICU's
-    /// <c>UEastAsianWidth</c> 3 (Fullwidth) / 4 (Narrow) as "fullwidth or wide", so every Narrow
-    /// character — all of ASCII — carries <see cref="C3Fullwidth"/>, while W(ide) 5 is missed and
-    /// halfwidth katakana is not marked. Word breaking therefore sees ASCII as fullwidth, which
-    /// <c>SelectionWordBreaker</c> folds into its ideographic class. Recorded here so the bake does
-    /// not hide it; fixing the mapping is a separate, user-visible behaviour change.
-    /// </remarks>
-    [Theory]
-    [InlineData('A', C3Fullwidth)]
-    [InlineData('\uFF0F', C3Fullwidth)]
-    public void Ctype3_EastAsianWidthMapping_IsUnchangedFromIcuBackedClassifier(char value, ushort expected)
+    [Fact]
+    public void Ctype3_HalfwidthAndFullwidthForms()
     {
-        Assert.Equal(expected, Classify(CtCtype3, value));
+        Assert.Equal(C3Halfwidth | C3Katakana, Classify(CtCtype3, '\uFF66'));
+        Assert.Equal(C3Fullwidth, Classify(CtCtype3, '\uFF0F'));
     }
 
     /// <summary>
-    /// Neither katakana nor halfwidth katakana carries its C3 bits.
+    /// Narrow and neutral characters carry no East Asian width bit.
     /// </summary>
-    [Fact]
-    public void Ctype3_KatakanaAndHalfwidthBitsAreAbsent()
+    /// <remarks>
+    /// Regression guard for the two constants this mapping used to read from the wrong ICU
+    /// enumerators: <c>UEastAsianWidth</c> 4 is NARROW (5 is WIDE), so ASCII used to carry
+    /// <see cref="C3Fullwidth"/> — which <c>SelectionWordBreaker</c> folds into its ideographic
+    /// class — and <c>UScriptCode</c> 21 is KANNADA (22 is KATAKANA), so Kannada used to carry
+    /// <see cref="C3Katakana"/> while real katakana carried nothing.
+    /// </remarks>
+    [Theory]
+    [InlineData('A')]
+    [InlineData('0')]
+    [InlineData(' ')]
+    [InlineData('\t')]
+    [InlineData('\u2028')]
+    [InlineData('\u0C95')]
+    public void Ctype3_NarrowNeutralAndKannadaCarryNoWidthOrKatakanaBits(char value)
     {
-        Assert.Equal(0, Classify(CtCtype3, '\u30A2'));
-        Assert.Equal(0, Classify(CtCtype3, '\uFF66') & (C3Halfwidth | C3Katakana));
+        Assert.Equal(0, Classify(CtCtype3, value));
     }
 
     [Fact]

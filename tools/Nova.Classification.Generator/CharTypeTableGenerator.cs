@@ -32,14 +32,18 @@ internal static class CharTypeTableGenerator
     /// <summary>UCHAR_IDEOGRAPHIC.</summary>
     private const int UcharIdeographic = 17;
 
-    // uscript.h script codes the word breaker cares about.
+    // uscript.h UScriptCode values. KANNADA (21) sits between the two: mapping it to
+    // C3_KATAKANA marked Kannada text as katakana and left real katakana unmarked.
     private const int ScriptHiragana = 20;
-    private const int ScriptKatakana = 21;
+    private const int ScriptKatakana = 22;
 
-    // uchar.h UEastAsianWidth values.
+    // uchar.h UEastAsianWidth values: NEUTRAL=0, AMBIGUOUS=1, HALFWIDTH=2, FULLWIDTH=3,
+    // NARROW=4, WIDE=5. Reading W(ide) as 4 marked every Narrow character (all of ASCII)
+    // C3_FULLWIDTH, which SelectionWordBreaker folds into its ideographic class, and left
+    // W(ide) CJK without it.
     private const int EaHalfwidth = 2;
     private const int EaFullwidth = 3;
-    private const int EaWide = 4;
+    private const int EaWide = 5;
 
     /// <summary>Classifies every UTF-16 code unit for both supported info types.</summary>
     public static CharTypeData Build()
