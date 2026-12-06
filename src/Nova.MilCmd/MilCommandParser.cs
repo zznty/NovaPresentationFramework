@@ -372,6 +372,126 @@ public static class MilCommandParser
                         break;
                     }
 
+                case MilCommandKind.SkewTransform:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        double angleX = ReadDouble(buffer, ref offset);
+                        double angleY = ReadDouble(buffer, ref offset);
+                        double centerX = ReadDouble(buffer, ref offset);
+                        double centerY = ReadDouble(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, 4 * sizeof(uint)); // animation handles
+                        visitor.VisitSkewTransform(handle, angleX, angleY, centerX, centerY);
+                        break;
+                    }
+
+                case MilCommandKind.GeometryGroup:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        ResourceHandle transform = ReadHandle(buffer, ref offset);
+                        uint fillRule = ReadUInt32(buffer, ref offset);
+                        uint childrenSize = ReadUInt32(buffer, ref offset);
+                        int childCount = checked((int)(childrenSize / sizeof(uint)));
+                        var children = new ResourceHandle[childCount];
+                        for (int i = 0; i < childCount; i++)
+                        {
+                            children[i] = ReadHandle(buffer, ref offset);
+                        }
+
+                        visitor.VisitGeometryGroup(handle, transform, fillRule, children);
+                        break;
+                    }
+
+                case MilCommandKind.CombinedGeometry:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        ResourceHandle transform = ReadHandle(buffer, ref offset);
+                        uint combineMode = ReadUInt32(buffer, ref offset);
+                        ResourceHandle geometry1 = ReadHandle(buffer, ref offset);
+                        ResourceHandle geometry2 = ReadHandle(buffer, ref offset);
+                        visitor.VisitCombinedGeometry(handle, transform, combineMode, geometry1, geometry2);
+                        break;
+                    }
+
+                case MilCommandKind.GeometryDrawing:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        ResourceHandle brush = ReadHandle(buffer, ref offset);
+                        ResourceHandle pen = ReadHandle(buffer, ref offset);
+                        ResourceHandle geometry = ReadHandle(buffer, ref offset);
+                        visitor.VisitGeometryDrawing(handle, brush, pen, geometry);
+                        break;
+                    }
+
+                case MilCommandKind.GlyphRunDrawing:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        ResourceHandle glyphRun = ReadHandle(buffer, ref offset);
+                        ResourceHandle foregroundBrush = ReadHandle(buffer, ref offset);
+                        visitor.VisitGlyphRunDrawing(handle, glyphRun, foregroundBrush);
+                        break;
+                    }
+
+                case MilCommandKind.ImageDrawing:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        Rect rect = ReadRect(buffer, ref offset);
+                        ResourceHandle imageSource = ReadHandle(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, sizeof(uint)); // hRectAnimations
+                        visitor.VisitImageDrawing(handle, rect, imageSource);
+                        break;
+                    }
+
+                case MilCommandKind.DrawingGroup:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        double opacity = ReadDouble(buffer, ref offset);
+                        uint childrenSize = ReadUInt32(buffer, ref offset);
+                        ResourceHandle clipGeometry = ReadHandle(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, sizeof(uint)); // hOpacityAnimations
+                        ResourceHandle opacityMask = ReadHandle(buffer, ref offset);
+                        ResourceHandle transform = ReadHandle(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, sizeof(uint)); // hGuidelineSet
+                        SkipBytes(buffer, ref offset, 3 * sizeof(uint)); // EdgeMode, BitmapScalingMode, ClearTypeHint
+                        int childCount = checked((int)(childrenSize / sizeof(uint)));
+                        var children = new ResourceHandle[childCount];
+                        for (int i = 0; i < childCount; i++)
+                        {
+                            children[i] = ReadHandle(buffer, ref offset);
+                        }
+
+                        visitor.VisitDrawingGroup(handle, opacity, clipGeometry, opacityMask, transform, children);
+                        break;
+                    }
+
+                case MilCommandKind.DrawingImage:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        ResourceHandle drawing = ReadHandle(buffer, ref offset);
+                        visitor.VisitDrawingImage(handle, drawing);
+                        break;
+                    }
+
+                case MilCommandKind.DrawingBrush:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        double opacity = ReadDouble(buffer, ref offset);
+                        Rect viewport = ReadRect(buffer, ref offset);
+                        Rect viewbox = ReadRect(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, 2 * sizeof(double)); // CacheInvalidationThresholdMin/Max
+                        SkipBytes(buffer, ref offset, sizeof(uint)); // hOpacityAnimations
+                        ResourceHandle transform = ReadHandle(buffer, ref offset);
+                        ResourceHandle relativeTransform = ReadHandle(buffer, ref offset);
+                        var viewportUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
+                        var viewboxUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, 2 * sizeof(uint)); // hViewportAnimations, hViewboxAnimations
+                        var stretch = (Stretch)ReadUInt32(buffer, ref offset);
+                        var tileMode = (TileMode)ReadUInt32(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, 3 * sizeof(uint)); // AlignmentX, AlignmentY, CachingHint
+                        ResourceHandle drawing = ReadHandle(buffer, ref offset);
+                        visitor.VisitDrawingBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, drawing, transform, relativeTransform);
+                        break;
+                    }
+
                 case MilCommandKind.PathGeometry:
                     {
                         // MILCMD_PATHGEOMETRY: Type(4) Handle(4) hTransform(4) FillRule(4)
@@ -568,17 +688,8 @@ public static class MilCommandParser
                 case MilCommandKind.PixelShader:
                 case MilCommandKind.ImplicitInputBrush:
                 case MilCommandKind.ShaderEffect:
-                case MilCommandKind.DrawingImage:
-                case MilCommandKind.SkewTransform:
-                case MilCommandKind.GeometryGroup:
-                case MilCommandKind.CombinedGeometry:
-                case MilCommandKind.DrawingBrush:
                 case MilCommandKind.BitmapCacheBrush:
-                case MilCommandKind.GeometryDrawing:
-                case MilCommandKind.GlyphRunDrawing:
-                case MilCommandKind.ImageDrawing:
                 case MilCommandKind.VideoDrawing:
-                case MilCommandKind.DrawingGroup:
                 case MilCommandKind.GuidelineSet:
                 case MilCommandKind.BitmapCache:
                     VisitUnknownOrThrow(buffer, recordStart, ref offset, kind, visitor);

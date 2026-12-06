@@ -118,6 +118,102 @@ public interface IMilCommandVisitor
 
     public void VisitTransformGroup(ResourceHandle handle, ReadOnlySpan<ResourceHandle> children);
 
+    public void VisitSkewTransform(ResourceHandle handle, double angleX, double angleY, double centerX, double centerY)
+    {
+        _ = handle;
+        _ = angleX;
+        _ = angleY;
+        _ = centerX;
+        _ = centerY;
+    }
+
+    public void VisitGeometryGroup(ResourceHandle handle, ResourceHandle transform, uint fillRule, ReadOnlySpan<ResourceHandle> children)
+    {
+        _ = handle;
+        _ = transform;
+        _ = fillRule;
+        _ = children;
+    }
+
+    public void VisitCombinedGeometry(ResourceHandle handle, ResourceHandle transform, uint combineMode, ResourceHandle geometry1, ResourceHandle geometry2)
+    {
+        _ = handle;
+        _ = transform;
+        _ = combineMode;
+        _ = geometry1;
+        _ = geometry2;
+    }
+
+    public void VisitGeometryDrawing(ResourceHandle handle, ResourceHandle brush, ResourceHandle pen, ResourceHandle geometry)
+    {
+        _ = handle;
+        _ = brush;
+        _ = pen;
+        _ = geometry;
+    }
+
+    public void VisitGlyphRunDrawing(ResourceHandle handle, ResourceHandle glyphRun, ResourceHandle foregroundBrush)
+    {
+        _ = handle;
+        _ = glyphRun;
+        _ = foregroundBrush;
+    }
+
+    public void VisitImageDrawing(ResourceHandle handle, Rect rect, ResourceHandle imageSource)
+    {
+        _ = handle;
+        _ = rect;
+        _ = imageSource;
+    }
+
+    public void VisitDrawingGroup(
+        ResourceHandle handle,
+        double opacity,
+        ResourceHandle clipGeometry,
+        ResourceHandle opacityMask,
+        ResourceHandle transform,
+        ReadOnlySpan<ResourceHandle> children)
+    {
+        _ = handle;
+        _ = opacity;
+        _ = clipGeometry;
+        _ = opacityMask;
+        _ = transform;
+        _ = children;
+    }
+
+    public void VisitDrawingImage(ResourceHandle handle, ResourceHandle drawing)
+    {
+        _ = handle;
+        _ = drawing;
+    }
+
+    public void VisitDrawingBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle drawing,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
+        _ = handle;
+        _ = opacity;
+        _ = viewport;
+        _ = viewbox;
+        _ = viewportUnits;
+        _ = viewboxUnits;
+        _ = stretch;
+        _ = tileMode;
+        _ = drawing;
+        _ = transform;
+        _ = relativeTransform;
+    }
+
     public void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, ReadOnlySpan<byte> pathData);
 
     public void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, uint fillRule, ReadOnlySpan<byte> pathData)
