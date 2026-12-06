@@ -322,6 +322,12 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0059-linux-rendertargetbitmap.patch` — Implement RenderTargetBitmap via OffscreenPresenter and remove IID_IMILRenderTargetBitmap QI throw.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Renderer.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs`, generated against the intermediate state after 0058-linux-imaging-transforms-encoders-writeablebitmap.
+
 - `0058-linux-imaging-transforms-encoders-writeablebitmap.patch` — Linux managed WIC clipper/scaler/flip-rotator, BitmapEncoder, WriteableBitmap, Gray8, and WebP container format.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs`,

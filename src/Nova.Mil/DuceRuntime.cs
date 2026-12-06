@@ -1,4 +1,8 @@
 using JetBrains.Annotations;
+using Nova.Geometry;
+using Nova.Imaging;
+using Nova.Text;
+using Nova.Vulkan;
 
 namespace Nova.Mil;
 
@@ -16,8 +20,10 @@ public static class DuceRuntime
     private sealed record Binding(int Id, SlaveGraph Graph, Action Present);
 
     private static readonly Lock s_gate = new();
+    private static readonly Lock s_offscreenDeviceGate = new();
     private static readonly List<Binding> s_bindings = [];
     private static readonly Dictionary<nint, SlaveGraph> s_graphsByChannel = [];
+    private static VulkanDevice? s_offscreenDevice;
     private static int s_nextBindingId;
 
     /// <summary>
@@ -160,4 +166,99 @@ public static class DuceRuntime
 
     /// <summary>Total number of <see cref="Present"/> calls since process start (diagnostic).</summary>
     public static long PresentCount => Volatile.Read(ref s_presentCount);
+
+    /// <summary>
+    /// Binds a dedicated <see cref="SlaveGraph"/> to a synchronous channel (used by
+    /// <c>RenderTargetBitmap</c> via <c>Renderer.Render</c>) so channel commits and
+    /// out-of-band bitmap uploads land in an isolated graph even when no window exists.
+    /// </summary>
+    public static void BeginSyncChannel(nint channelHandle)
+    {
+        if (channelHandle == 0)
+        {
+            return;
+        }
+
+        lock (s_gate)
+        {
+            s_graphsByChannel[channelHandle] = new SlaveGraph();
+        }
+    }
+
+    /// <summary>Detaches the synchronous channel's <see cref="SlaveGraph"/>.</summary>
+    public static void EndSyncChannel(nint channelHandle)
+    {
+        if (channelHandle == 0)
+        {
+            return;
+        }
+
+        lock (s_gate)
+        {
+            _ = s_graphsByChannel.Remove(channelHandle);
+        }
+    }
+
+    /// <summary>
+    /// Rasterizes the target on a synchronous channel into a headless Vulkan offscreen
+    /// presenter and composites the resulting premultiplied RGBA pixels into the
+    /// <c>RenderTargetBitmap</c> token.
+    /// </summary>
+    public static void RenderOffscreenTarget(
+        nint channelHandle,
+        uint targetHandle,
+        nint bitmapToken,
+        int width,
+        int height)
+    {
+        if (width <= 0 || height <= 0 || bitmapToken == 0)
+        {
+            return;
+        }
+
+        SlaveGraph? graph = GraphFor(channelHandle);
+        if (graph is null)
+        {
+            return;
+        }
+
+        lock (s_offscreenDeviceGate)
+        {
+            VulkanDevice device = EnsureOffscreenDevice();
+            using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(width, height));
+            using GlyphAtlas atlas = new(presenter, new PixelSize(512, 512));
+
+            IVulkanPresenter? previousPresenter = graph.Presenter;
+            Func<PixelSize, IVulkanPresenter>? previousFactory = graph.OffscreenFactory;
+            graph.Presenter = presenter;
+            graph.OffscreenFactory = size => device.CreateOffscreenPresenter(size);
+            try
+            {
+                presenter.Render(commands => graph.Rasterize(commands, atlas, targetHandle, presenter));
+                ReadOnlyMemory<byte> rgba = presenter.ReadbackRgba();
+                _ = ManagedWicCodec.RenderTargetBitmapCompositeRgba(bitmapToken, rgba.Span, width, height);
+            }
+            finally
+            {
+                graph.ForgetPresenter(presenter);
+                graph.Presenter = previousPresenter;
+                graph.OffscreenFactory = previousFactory;
+            }
+        }
+    }
+
+    private static VulkanDevice EnsureOffscreenDevice()
+    {
+        if (s_offscreenDevice is not null)
+        {
+            return s_offscreenDevice;
+        }
+
+        string? env = Environment.GetEnvironmentVariable("NOVA_VULKAN_VALIDATION");
+        ValidationMode validation = string.Equals(env, "1", StringComparison.Ordinal)
+            ? ValidationMode.Enabled
+            : ValidationMode.Disabled;
+        s_offscreenDevice = new VulkanDevice(new VulkanDeviceOptions { Validation = validation });
+        return s_offscreenDevice;
+    }
 }

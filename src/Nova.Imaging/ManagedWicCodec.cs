@@ -535,6 +535,124 @@ public static class ManagedWicCodec
         return 0;
     }
 
+    /// <summary>Creates a transparent Pbgra32 bitmap token backing a <c>RenderTargetBitmap</c>.</summary>
+    public static int CreateRenderTargetBitmap(
+        int pixelWidth,
+        int pixelHeight,
+        double dpiX,
+        double dpiY,
+        out nint bitmapToken)
+    {
+        bitmapToken = 0;
+        if (pixelWidth <= 0 || pixelHeight <= 0)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        Image<Bgra32> image = new(Configuration.Default, pixelWidth, pixelHeight, new Bgra32(0, 0, 0, 0));
+        ManagedWicBitmap? bitmap = new(image, WicPixelFormat.Pbgra32, dpiX > 0 ? dpiX : 96, dpiY > 0 ? dpiY : 96);
+        try
+        {
+            bitmapToken = WicHandleTable.Create(bitmap);
+            bitmap = null;
+            return 0;
+        }
+        finally
+        {
+            bitmap?.Dispose();
+        }
+    }
+
+    /// <summary>Clears every pixel of a <c>RenderTargetBitmap</c> token to transparent black.</summary>
+    public static int RenderTargetBitmapClear(nint bitmapToken)
+    {
+        if (ResolveBitmap(bitmapToken) is not { } bitmap)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        bitmap.Image.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < accessor.Height; y++)
+            {
+                accessor.GetRowSpan(y).Clear();
+            }
+        });
+        return 0;
+    }
+
+    /// <summary>
+    /// Composites a premultiplied RGBA8 readback buffer (from an offscreen Vulkan render) over
+    /// an existing <c>RenderTargetBitmap</c> token using premultiplied src-over, matching WPF's
+    /// accumulating <c>RenderTargetBitmap.Render(visual)</c> semantics.
+    /// </summary>
+    public static int RenderTargetBitmapCompositeRgba(nint bitmapToken, ReadOnlySpan<byte> premulRgba, int width, int height)
+    {
+        if (ResolveBitmap(bitmapToken) is not { } bitmap)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        int copyW = Math.Min(width, bitmap.PixelWidth);
+        int copyH = Math.Min(height, bitmap.PixelHeight);
+        if (copyW <= 0 || copyH <= 0 || premulRgba.Length < width * height * 4)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        byte[] sourceBytes = premulRgba.ToArray();
+        bitmap.Image.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < copyH; y++)
+            {
+                Span<Bgra32> row = accessor.GetRowSpan(y);
+                int rowStart = y * width * 4;
+                for (int x = 0; x < copyW; x++)
+                {
+                    int o = rowStart + (x * 4);
+                    byte sr = sourceBytes[o];
+                    byte sg = sourceBytes[o + 1];
+                    byte sb = sourceBytes[o + 2];
+                    byte sa = sourceBytes[o + 3];
+                    if (sa == 0)
+                    {
+                        continue;
+                    }
+
+                    if (sa == 255)
+                    {
+                        row[x] = new Bgra32(sr, sg, sb, 255);
+                        continue;
+                    }
+
+                    // Src-over in premultiplied space, then un-premultiply into straight Bgra32.
+                    Bgra32 dst = row[x];
+                    int da = dst.A;
+                    int dr = (dst.R * da + 127) / 255;
+                    int dg = (dst.G * da + 127) / 255;
+                    int db = (dst.B * da + 127) / 255;
+
+                    int invSa = 255 - sa;
+                    int outA = sa + ((da * invSa + 127) / 255);
+                    if (outA <= 0)
+                    {
+                        row[x] = default;
+                        continue;
+                    }
+
+                    int outPr = sr + ((dr * invSa + 127) / 255);
+                    int outPg = sg + ((dg * invSa + 127) / 255);
+                    int outPb = sb + ((db * invSa + 127) / 255);
+                    byte ur = (byte)Math.Min(255, ((outPr * 255) + (outA / 2)) / outA);
+                    byte ug = (byte)Math.Min(255, ((outPg * 255) + (outA / 2)) / outA);
+                    byte ub = (byte)Math.Min(255, ((outPb * 255) + (outA / 2)) / outA);
+                    row[x] = new Bgra32(ur, ug, ub, (byte)Math.Min(255, outA));
+                }
+            }
+        });
+        return 0;
+    }
+
     /// <summary>Creates a blank writable bitmap token for <c>WriteableBitmap</c>.</summary>
     public static int CreateDoubleBufferedBitmap(
         int pixelWidth,

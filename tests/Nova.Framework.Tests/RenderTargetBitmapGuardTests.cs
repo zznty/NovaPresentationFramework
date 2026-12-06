@@ -1,139 +1,113 @@
-// rtb-graceful-guard workstream regression tests.
-//
-// RenderTargetBitmap is DELIBERATELY deferred on this host (its pixels come from the
-// sync-channel generic target — PrintInitialize / MILCMD_GENERICTARGET_CREATE with a native
-// IMILRenderTargetBitmap handle — which has no managed seam). Imaging
-// itself (BitmapDecoder / BitmapSource) works via Nova.Imaging. What regressed with patch
-// 0015 (real imaging): MILFactory2.CreateFactory stopped throwing, so RenderTargetBitmap's
-// constructor sailed past the old managed imaging gate into the RTB-specific native nests
-// (MILFactoryCreateBitmapRenderTarget etc.) and failed with a hard
-// DllNotFoundException("wpfgfx_cor3.dll") — exactly the failure class this project
-// eliminates. Every RTB-specific native entry point now throws a clear, catchable
-// PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host")
-// on Linux (0005 pattern: public method branches on !OperatingSystem.IsWindows(), real
-// DllImport moves to a private *Core method) — NOT DllNotFoundException, NOT a process
-// abort (exit 134).
-using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Nova.SdlSource;
 
 namespace Nova.Framework.Tests;
 
 public sealed partial class WindowTextBlockTests
 {
-    private const string RtbNotImplemented = "RenderTargetBitmap is not yet implemented on this host";
-
     [Fact]
-    public void RenderTargetBitmap_Ctor_OnLinux_ThrowsPlatformNotSupported()
+    public void RenderTargetBitmap_RenderClearClone_ProducesExpectedPixels()
     {
-        // The exact harness feat:rtb failure: `new RenderTargetBitmap(...)` used to throw
-        // DllNotFoundException for wpfgfx_cor3.dll. It must throw a catchable
-        // PlatformNotSupportedException naming the deferred feature — the ctor reaches
-        // MILFactory2.CreateBitmapRenderTarget (MILFactoryCreateBitmapRenderTarget) inside
-        // FinalizeCreation, now guarded.
-        var ex = Assert.Throws<PlatformNotSupportedException>(() =>
-            new RenderTargetBitmap(64, 48, 96, 96, PixelFormats.Pbgra32));
-        Assert.Equal(RtbNotImplemented, ex.Message);
+        var rtb = new RenderTargetBitmap(64, 48, 96, 96, PixelFormats.Pbgra32);
+
+        var redVisual = new DrawingVisual();
+        using (DrawingContext dc = redVisual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.Red, null, new Rect(0, 0, 32, 32));
+        }
+
+        rtb.Render(redVisual);
+
+        byte[] buffer = new byte[64 * 48 * 4];
+        rtb.CopyPixels(buffer, 64 * 4, 0);
+
+        // (16, 16) inside red rect: Pbgra32 -> B=0, G=0, R=255, A=255.
+        int redOffset = ((16 * 64) + 16) * 4;
+        Assert.Equal(0, buffer[redOffset]);
+        Assert.Equal(0, buffer[redOffset + 1]);
+        Assert.Equal(255, buffer[redOffset + 2]);
+        Assert.Equal(255, buffer[redOffset + 3]);
+
+        // (48, 40) outside: transparent black.
+        int emptyOffset = ((40 * 64) + 48) * 4;
+        Assert.Equal(0, buffer[emptyOffset + 3]);
+
+        // Second Render accumulates over existing pixels without erasing the first.
+        var blueVisual = new DrawingVisual();
+        using (DrawingContext dc = blueVisual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.Blue, null, new Rect(32, 0, 32, 32));
+        }
+
+        rtb.Render(blueVisual);
+        rtb.CopyPixels(buffer, 64 * 4, 0);
+        Assert.Equal(255, buffer[redOffset + 2]); // still red at (16, 16)
+        int blueOffset = ((16 * 64) + 48) * 4;
+        Assert.Equal(255, buffer[blueOffset]);     // B=255 at (48, 16)
+        Assert.Equal(255, buffer[blueOffset + 3]); // A=255
+
+        // Clone preserves the rendered pixels independently of Clear().
+        RenderTargetBitmap clone = (RenderTargetBitmap)rtb.Clone();
+        rtb.Clear();
+        rtb.CopyPixels(buffer, 64 * 4, 0);
+        Assert.Equal(0, buffer[redOffset + 3]);
+        Assert.Equal(0, buffer[blueOffset + 3]);
+
+        byte[] cloneBuffer = new byte[64 * 48 * 4];
+        clone.CopyPixels(cloneBuffer, 64 * 4, 0);
+        Assert.Equal(255, cloneBuffer[redOffset + 2]);
+        Assert.Equal(255, cloneBuffer[blueOffset]);
     }
 
     [Fact]
-    public void RenderTargetBitmap_Clear_OnLinux_ThrowsPlatformNotSupported()
+    public void RenderTargetBitmap_UsedAsImageSourceAndNonBitmapWindowIcon_RendersCleanly()
     {
-        // RenderTargetBitmap.Clear() calls MILRenderTargetBitmap.Clear
-        // (MILRenderTargetBitmapClear, wgx_exports.cs). The public ctor is already guarded,
-        // so a consumer cannot reach Clear with a real instance; drive it on an instance
-        // built through the internal parameterless ctor (the Freezable CreateInstanceCore
-        // path) with a synthetic render-target handle.
-        object rtb = CreateBlankRenderTargetBitmap();
-
-        var ex = Assert.Throws<PlatformNotSupportedException>(() =>
-            ((RenderTargetBitmap)rtb).Clear());
-        Assert.Equal(RtbNotImplemented, ex.Message);
-    }
-
-    [Fact]
-    public void RenderTargetBitmap_Render_OnLinux_ThrowsPlatformNotSupported()
-    {
-        // Render(visual) → BitmapVisualManager.Render: the FIRST native step on a
-        // constructed instance is MILUnknown.QueryInterface(handle, IID_IMILRenderTargetBitmap)
-        // — the sync-channel generic-target composition route (PrintInitialize /
-        // MILCMD_GENERICTARGET_CREATE). That QI must throw the same catchable PNSE, not
-        // DllNotFoundException, not a silent no-op, and not a process abort.
-        object rtb = CreateBlankRenderTargetBitmap();
+        var rtb = new RenderTargetBitmap(32, 32, 96, 96, PixelFormats.Pbgra32);
         var visual = new DrawingVisual();
-
-        var ex = Assert.Throws<PlatformNotSupportedException>(() =>
-            ((RenderTargetBitmap)rtb).Render(visual));
-        Assert.Equal(RtbNotImplemented, ex.Message);
-    }
-
-    // Builds a RenderTargetBitmap via the internal parameterless ctor (Freezable
-    // CreateInstanceCore) and fills the private state Render needs, so the tests drive the
-    // exact native entry points a consumer-reachable instance would hit.
-    private static object CreateBlankRenderTargetBitmap()
-    {
-        object rtb = Activator.CreateInstance(
-            typeof(RenderTargetBitmap),
-            BindingFlags.Instance | BindingFlags.NonPublic,
-            binder: null,
-            args: null,
-            culture: null)!;
-
-        // internal fields on BitmapSource (base): _pixelWidth / _pixelHeight / _dpiX / _dpiY.
-        SetField(rtb, "_pixelWidth", 64);
-        SetField(rtb, "_pixelHeight", 48);
-        SetField(rtb, "_dpiX", 96.0);
-        SetField(rtb, "_dpiY", 96.0);
-
-        // The property getters (PixelWidth/DpiX, which BitmapVisualManager.Render reads)
-        // call _bitmapInit.EnsureInitializedComplete(), so the internal BitmapInitialize
-        // must be EndInit'ed (the internal ctor never runs BeginInit/EndInit).
-        object bitmapInit = GetField(rtb, "_bitmapInit");
-        var supportInitialize = (System.ComponentModel.ISupportInitialize)bitmapInit;
-        supportInitialize.BeginInit();
-        supportInitialize.EndInit();
-
-        // private SafeMILHandle _renderTargetBitmap on RenderTargetBitmap. Any non-zero
-        // token works: the Linux QI guard keys on the requested IID, not the value.
-        Type safeMilHandle = typeof(RenderTargetBitmap).Assembly.GetType("System.Windows.Media.SafeMILHandle")
-            ?? throw new InvalidOperationException("SafeMILHandle type not found in PresentationCore");
-        object handle = Activator.CreateInstance(
-            safeMilHandle,
-            BindingFlags.Instance | BindingFlags.NonPublic,
-            binder: null,
-            args: [new IntPtr(0x4E1B)],
-            culture: null)!;
-        SetField(rtb, "_renderTargetBitmap", handle);
-
-        return rtb;
-    }
-
-    private static object GetField(object target, string name)
-    {
-        for (Type? type = target.GetType(); type is not null; type = type.BaseType)
+        using (DrawingContext dc = visual.RenderOpen())
         {
-            FieldInfo? field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            if (field is not null)
-            {
-                return field.GetValue(target)!;
-            }
+            dc.DrawRectangle(Brushes.Lime, null, new Rect(0, 0, 32, 32));
         }
 
-        throw new InvalidOperationException($"field {name} not found on {target.GetType()}");
-    }
+        rtb.Render(visual);
 
-    private static void SetField(object target, string name, object value)
-    {
-        for (Type? type = target.GetType(); type is not null; type = type.BaseType)
+        // Non-BitmapSource Window.Icon (DrawingImage) uses RenderTargetBitmap internally on Linux (0037).
+        var iconDrawing = new GeometryDrawing(Brushes.Orange, null, new RectangleGeometry(new Rect(0, 0, 16, 16)));
+        var window = new Window
         {
-            FieldInfo? field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            if (field is not null)
+            Width = 64,
+            Height = 64,
+            Background = Brushes.Black,
+            Icon = new DrawingImage(iconDrawing),
+            Content = new Image
             {
-                field.SetValue(target, value);
-                return;
+                Source = rtb,
+                Width = 32,
+                Height = 32,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
             }
+        };
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+            source.EnableReadback();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                () => { },
+                System.Windows.Threading.DispatcherPriority.Render);
+            source.Present();
+            ReadOnlySpan<byte> pixels = source.ReadbackRgba().Span;
+            int idx = ((16 * source.PixelWidth) + 16) * 4;
+            Assert.True(pixels[idx] < 30 && pixels[idx + 1] > 200 && pixels[idx + 2] < 30,
+                $"expected lime RenderTargetBitmap pixel at (16,16), got ({pixels[idx]},{pixels[idx + 1]},{pixels[idx + 2]},{pixels[idx + 3]})");
         }
-
-        throw new InvalidOperationException($"field {name} not found on {target.GetType()}");
+        finally
+        {
+            window.Close();
+        }
     }
 }

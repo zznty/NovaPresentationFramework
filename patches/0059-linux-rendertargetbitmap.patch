@@ -1,0 +1,167 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs b/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
+index df1e3b2..6101691 100644
+--- a/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
++++ b/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
+@@ -19,13 +19,10 @@
+         {
+             if (!OperatingSystem.IsWindows())
+             {
+-                // RenderTargetBitmap is deferred on this host (see MILFactory2.
+-                // CreateBitmapRenderTarget): no native IMILRenderTargetBitmap exists, so its
+-                // pixel readback cannot work. Clear catchable managed exception instead of a
+-                // hard DllNotFoundException. Reached by RenderTargetBitmap.FinalizeCreation
+-                // right after CreateBitmapRenderTarget; that gate throws first today, this is
+-                // defense in depth on the same native route.
+-                throw new PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host");
++                nint token = THIS_PTR.DangerousGetHandle();
++                Nova.Imaging.WicHandleTable.AddRef(token);
++                ppIBitmap = new BitmapSourceSafeMILHandle(token);
++                return 0;
+             }
+ 
+             return GetBitmapCore(THIS_PTR, out ppIBitmap);
+@@ -43,9 +40,7 @@
+         {
+             if (!OperatingSystem.IsWindows())
+             {
+-                // RenderTargetBitmap is deferred on this host (see MILFactory2.
+-                // CreateBitmapRenderTarget). Reached by the public RenderTargetBitmap.Clear().
+-                throw new PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host");
++                return Nova.Imaging.ManagedWicCodec.RenderTargetBitmapClear(THIS_PTR.DangerousGetHandle());
+             }
+ 
+             return ClearCore(THIS_PTR);
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Renderer.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Renderer.cs
+index dd27cf9..c39fba9 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Renderer.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Renderer.cs
+@@ -57,6 +57,13 @@
+                 0,                      0);
+ 
+             deviceTransform = worldTransform * deviceTransform;
++            bool syncBound = false;
++            if (!OperatingSystem.IsWindows())
++            {
++                Nova.Mil.DuceRuntime.BeginSyncChannel(channel.ChannelHandle);
++                syncBound = true;
++            }
++
+             MatrixTransform mtDeviceTransform = new MatrixTransform(deviceTransform);
+ 
+             DUCE.ResourceHandle deviceTransformHandle =
+@@ -111,11 +118,23 @@
+ 
+                 channel.CloseBatch();
+                 channel.Commit();
+-                channel.Present();
++                if (!OperatingSystem.IsWindows())
++                {
++                    Nova.Mil.DuceRuntime.RenderOffscreenTarget(
++                        channel.ChannelHandle,
++                        (uint)targetHandle,
++                        pRenderTarget,
++                        width,
++                        height);
++                }
++                else
++                {
++                    channel.Present();
++                }
+ 
+                 MediaContext mediaContext = MediaContext.CurrentMediaContext;
+                 mediaContext.NotifySyncChannelMessage(channel);
+-}
++            }
+             finally
+             {
+                 // ------------------------------------------------------------
+@@ -160,7 +179,15 @@
+ 
+                 channel.CloseBatch();
+                 channel.Commit();
+-                channel.Present();
++                if (OperatingSystem.IsWindows())
++                {
++                    channel.Present();
++                }
++
++                if (syncBound)
++                {
++                    Nova.Mil.DuceRuntime.EndSyncChannel(channel.ChannelHandle);
++                }
+ 
+                 MediaContext mediaContext = MediaContext.CurrentMediaContext;
+                 mediaContext.NotifySyncChannelMessage(channel);
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+index a42c17d..266887e 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+@@ -1073,22 +1073,9 @@
+                     return QueryInterfaceCore(pIUnknown, ref guid, out ppvObject);
+                 }
+ 
+-                // RenderTargetBitmap is deferred on this host. Its composition path
+-                // (BitmapVisualManager.Render) QIs the render-target handle for
+-                // IID_IMILRenderTargetBitmap to drive the sync-channel generic target
+-                // (PrintInitialize / MILCMD_GENERICTARGET_CREATE) — a native route with no
+-                // managed seam. Throw the same clear catchable exception as the factory gates,
+-                // so Render(visual) fails cleanly instead of a DllNotFoundException, a silent
+-                // no-op, or a process abort. Imaging tokens (IWIC* QIs below) are unaffected.
+-                if (guid == MILGuidData.IID_IMILRenderTargetBitmap)
+-                {
+-                    throw new PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host");
+-                }
+-
+-                // The imaging tokens already ARE IWICBitmapSource; QI for it is identity.
+-                // COM QI always AddRefs the returned pointer (see the IntPtr overload above);
+-                // without the bump, a QI caller that wraps the result in a releasing
+-                // SafeMILHandle drops the token's only refcount and frees the bitmap early.
++                // The imaging and RenderTargetBitmap tokens already ARE IWICBitmapSource /
++                // IMILRenderTargetBitmap; COM QI always AddRefs the returned pointer so the
++                // wrapping SafeMILHandle / ReleaseInterface balances cleanly.
+                 Nova.Imaging.WicHandleTable.AddRef(pIUnknown.DangerousGetHandle());
+                 ppvObject = pIUnknown.DangerousGetHandle();
+                 return 0; // S_OK
+@@ -1969,15 +1956,17 @@
+             {
+                 if (!OperatingSystem.IsWindows())
+                 {
+-                    // RenderTargetBitmap is deferred on this host: its pixels come from the
+-                    // sync-channel generic target (MILCMD_GENERICTARGET_CREATE + a native
+-                    // IMILRenderTargetBitmap handle) which has no managed seam. Throw a clear,
+-                    // catchable managed exception instead of a hard DllNotFoundException so
+-                    // consumers can detect and handle the missing feature. Imaging itself
+-                    // (BitmapDecoder/BitmapSource) works; only RTB does not. This is the gate
+-                    // RenderTargetBitmap.FinalizeCreation hits first (the old 0005
+-                    // CreateFactory gate no longer throws since 0015 implemented imaging).
+-                    throw new PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host");
++                    _ = THIS_PTR;
++                    _ = pixelFormatEnum;
++                    _ = dwFlags;
++                    int hr = Nova.Imaging.ManagedWicCodec.CreateRenderTargetBitmap(
++                        checked((int)width),
++                        checked((int)height),
++                        dpiX,
++                        dpiY,
++                        out nint token);
++                    ppIRenderTargetBitmap = hr == 0 ? new SafeMILHandle(token) : null;
++                    return hr;
+                 }
+ 
+                 return CreateBitmapRenderTargetCore(THIS_PTR, width, height, pixelFormatEnum, dpiX, dpiY, dwFlags, out ppIRenderTargetBitmap);
+@@ -2001,10 +1990,11 @@
+             {
+                 if (!OperatingSystem.IsWindows())
+                 {
+-                    // RenderTargetBitmap is deferred on this host (see CreateBitmapRenderTarget).
+-                    // This is the clone path: RenderTargetBitmap.CopyCommon (CloneCore /
+-                    // GetAsFrozenCore / ...) reaches it once the ctor instance exists.
+-                    throw new PlatformNotSupportedException("RenderTargetBitmap is not yet implemented on this host");
++                    _ = THIS_PTR;
++                    nint token = pIBitmap.DangerousGetHandle();
++                    Nova.Imaging.WicHandleTable.AddRef(token);
++                    ppIRenderTargetBitmap = new SafeMILHandle(token);
++                    return 0;
+                 }
+ 
+                 return CreateBitmapRenderTargetForBitmapCore(THIS_PTR, pIBitmap, out ppIRenderTargetBitmap);
