@@ -241,6 +241,12 @@ public abstract class MilCommandVisitor : IMilCommandVisitor
     {
     }
 
+    public virtual void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, uint fillRule, ReadOnlySpan<byte> pathData)
+    {
+        _ = fillRule;
+        VisitPathGeometry(handle, transform, pathData);
+    }
+
     public virtual void VisitRectangleGeometry(ResourceHandle handle, Rect rectangle, double radiusX, double radiusY, ResourceHandle transform)
     {
     }
@@ -255,6 +261,32 @@ public abstract class MilCommandVisitor : IMilCommandVisitor
 
     public virtual void VisitPen(ResourceHandle handle, ResourceHandle brush, double thickness, double miterLimit)
     {
+    }
+
+    public virtual void VisitPen(
+        ResourceHandle handle,
+        ResourceHandle brush,
+        double thickness,
+        double miterLimit,
+        uint startLineCap,
+        uint endLineCap,
+        uint dashCap,
+        uint lineJoin,
+        ResourceHandle dashStyle)
+    {
+        _ = startLineCap;
+        _ = endLineCap;
+        _ = dashCap;
+        _ = lineJoin;
+        _ = dashStyle;
+        VisitPen(handle, brush, thickness, miterLimit);
+    }
+
+    public virtual void VisitDashStyle(ResourceHandle handle, double offset, ReadOnlySpan<double> dashes)
+    {
+        _ = handle;
+        _ = offset;
+        _ = dashes;
     }
 
     public virtual void VisitGlyphRunCreate(

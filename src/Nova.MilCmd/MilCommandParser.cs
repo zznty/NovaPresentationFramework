@@ -325,9 +325,29 @@ public static class MilCommandParser
                         double miterLimit = ReadDouble(buffer, ref offset);
                         ResourceHandle brush = ReadHandle(buffer, ref offset);
                         SkipBytes(buffer, ref offset, sizeof(uint)); // hThicknessAnimations
-                        SkipBytes(buffer, ref offset, 4 * sizeof(uint)); // caps + join
-                        SkipBytes(buffer, ref offset, sizeof(uint)); // hDashStyle
-                        visitor.VisitPen(handle, brush, thickness, miterLimit);
+                        uint startLineCap = ReadUInt32(buffer, ref offset);
+                        uint endLineCap = ReadUInt32(buffer, ref offset);
+                        uint dashCap = ReadUInt32(buffer, ref offset);
+                        uint lineJoin = ReadUInt32(buffer, ref offset);
+                        ResourceHandle dashStyle = ReadHandle(buffer, ref offset);
+                        visitor.VisitPen(handle, brush, thickness, miterLimit, startLineCap, endLineCap, dashCap, lineJoin, dashStyle);
+                        break;
+                    }
+
+                case MilCommandKind.DashStyle:
+                    {
+                        ResourceHandle handle = ReadHandle(buffer, ref offset);
+                        double dashOffset = ReadDouble(buffer, ref offset);
+                        SkipBytes(buffer, ref offset, sizeof(uint)); // hOffsetAnimations
+                        uint dashesSize = ReadUInt32(buffer, ref offset);
+                        int dashCount = checked((int)(dashesSize / sizeof(double)));
+                        double[] dashes = dashCount > 0 ? new double[dashCount] : [];
+                        for (int i = 0; i < dashCount; i++)
+                        {
+                            dashes[i] = ReadDouble(buffer, ref offset);
+                        }
+
+                        visitor.VisitDashStyle(handle, dashOffset, dashes);
                         break;
                     }
 
@@ -360,9 +380,8 @@ public static class MilCommandParser
                         ResourceHandle transform = ReadHandle(buffer, ref offset);
                         uint fillRule = ReadUInt32(buffer, ref offset);
                         uint dataSize = ReadUInt32(buffer, ref offset);
-                        _ = fillRule;
                         ReadOnlySpan<byte> pathData = ReadBytes(buffer, ref offset, checked((int)dataSize));
-                        visitor.VisitPathGeometry(handle, transform, pathData);
+                        visitor.VisitPathGeometry(handle, transform, fillRule, pathData);
                         break;
                     }
 
@@ -555,7 +574,6 @@ public static class MilCommandParser
                 case MilCommandKind.CombinedGeometry:
                 case MilCommandKind.DrawingBrush:
                 case MilCommandKind.BitmapCacheBrush:
-                case MilCommandKind.DashStyle:
                 case MilCommandKind.GeometryDrawing:
                 case MilCommandKind.GlyphRunDrawing:
                 case MilCommandKind.ImageDrawing:

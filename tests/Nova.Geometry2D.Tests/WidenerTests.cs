@@ -106,4 +106,47 @@ public sealed class WidenerTests
         Assert.True(bounds.Right is >= 11 and <= 11.01, $"right={bounds.Right}");
         Assert.Equal(11, bounds.Height, 6);
     }
+
+    [Fact]
+    public void WidenClosed_RoundJoin_EmitsArcVerticesAroundOuterCorners()
+    {
+        Point[] square = [new Point(0, 0), new Point(20, 0), new Point(20, 20), new Point(0, 20)];
+        var miterPen = new PenStyle(4, PenLineJoin.Miter, PenLineCap.Flat, PenLineCap.Flat);
+        var roundPen = new PenStyle(4, PenLineJoin.Round, PenLineCap.Flat, PenLineCap.Flat);
+        var bevelPen = new PenStyle(4, PenLineJoin.Bevel, PenLineCap.Flat, PenLineCap.Flat);
+
+        (Contour miterOuter, _) = Widener.WidenClosed(square, miterPen);
+        (Contour roundOuter, _) = Widener.WidenClosed(square, roundPen);
+        (Contour bevelOuter, _) = Widener.WidenClosed(square, bevelPen);
+
+        Assert.Equal(4, miterOuter.ReadOnlySpan.Length);
+        Assert.Equal(8, bevelOuter.ReadOnlySpan.Length);
+        Assert.True(roundOuter.ReadOnlySpan.Length > bevelOuter.ReadOnlySpan.Length,
+            $"round join should emit arc subdivisions (got {roundOuter.ReadOnlySpan.Length} vs bevel {bevelOuter.ReadOnlySpan.Length})");
+    }
+
+    [Fact]
+    public void DashContour_SplitsOpenAndClosedPolylinesWithOffsetAndOddPatterns()
+    {
+        // 100px line, thickness 10, dash [2, 2] -> 20px on, 20px off -> 3 dashes: [0..20], [40..60], [80..100].
+        IReadOnlyList<Contour> dashes = Widener.DashContour([new Point(0, 0), new Point(100, 0)], isClosed: false, 10, [2, 2], 0);
+        Assert.Equal(3, dashes.Count);
+        Assert.Equal(0, dashes[0].ReadOnlySpan[0].X, 4);
+        Assert.Equal(20, dashes[0].ReadOnlySpan[^1].X, 4);
+        Assert.Equal(40, dashes[1].ReadOnlySpan[0].X, 4);
+        Assert.Equal(60, dashes[1].ReadOnlySpan[^1].X, 4);
+
+        // Odd dash pattern [1] repeats as [1, 1] -> 10 on, 10 off over 40px -> 2 dashes.
+        IReadOnlyList<Contour> odd = Widener.DashContour([new Point(0, 0), new Point(40, 0)], isClosed: false, 10, [1], 0);
+        Assert.Equal(2, odd.Count);
+
+        // Closed square perimeter = 80px, thickness 10, [1, 1] -> 4 dashes.
+        IReadOnlyList<Contour> closed = Widener.DashContour(
+            [new Point(0, 0), new Point(20, 0), new Point(20, 20), new Point(0, 20)],
+            isClosed: true,
+            10,
+            [1, 1],
+            0);
+        Assert.Equal(4, closed.Count);
+    }
 }

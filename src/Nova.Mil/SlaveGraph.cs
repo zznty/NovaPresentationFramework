@@ -559,9 +559,15 @@ public sealed class SlaveGraph : MilCommandVisitor
 
     public override void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, ReadOnlySpan<byte> pathData)
     {
+        VisitPathGeometry(handle, transform, 0, pathData);
+    }
+
+    public override void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, uint fillRule, ReadOnlySpan<byte> pathData)
+    {
         Slot slot = EnsureSlot(handle);
         slot.Kind = SlotKind.PathGeometry;
         slot.Transform = transform;
+        slot.FillRule = fillRule == 1 ? FillRule.NonZero : FillRule.EvenOdd;
         slot.PathData = pathData.ToArray();
         slot.Version++;
     }
@@ -600,12 +606,61 @@ public sealed class SlaveGraph : MilCommandVisitor
 
     public override void VisitPen(ResourceHandle handle, ResourceHandle brush, double thickness, double miterLimit)
     {
+        VisitPen(handle, brush, thickness, miterLimit, 0, 0, 0, 0, ResourceHandle.Null);
+    }
+
+    public override void VisitPen(
+        ResourceHandle handle,
+        ResourceHandle brush,
+        double thickness,
+        double miterLimit,
+        uint startLineCap,
+        uint endLineCap,
+        uint dashCap,
+        uint lineJoin,
+        ResourceHandle dashStyle)
+    {
         Slot slot = EnsureSlot(handle);
         slot.Kind = SlotKind.Pen;
         slot.Brush = brush;
         slot.Thickness = thickness;
-        _ = miterLimit;
+        slot.MiterLimit = miterLimit > 0 ? miterLimit : 10.0;
+        slot.StartLineCap = ToPenLineCap(startLineCap);
+        slot.EndLineCap = ToPenLineCap(endLineCap);
+        slot.DashCap = ToPenLineCap(dashCap);
+        slot.LineJoin = ToPenLineJoin(lineJoin);
+        slot.DashStyle = dashStyle;
         slot.Version++;
+    }
+
+    public override void VisitDashStyle(ResourceHandle handle, double offset, ReadOnlySpan<double> dashes)
+    {
+        Slot slot = EnsureSlot(handle);
+        slot.Kind = SlotKind.DashStyle;
+        slot.DashOffset = offset;
+        slot.Dashes = dashes.ToArray();
+        slot.Version++;
+    }
+
+    private static PenLineCap ToPenLineCap(uint value)
+    {
+        return value switch
+        {
+            1 => PenLineCap.Square,
+            2 => PenLineCap.Round,
+            3 => PenLineCap.Triangle,
+            _ => PenLineCap.Flat
+        };
+    }
+
+    private static PenLineJoin ToPenLineJoin(uint value)
+    {
+        return value switch
+        {
+            1 => PenLineJoin.Bevel,
+            2 => PenLineJoin.Round,
+            _ => PenLineJoin.Miter
+        };
     }
 
     public override void VisitGlyphRunCreate(
@@ -638,12 +693,12 @@ public sealed class SlaveGraph : MilCommandVisitor
             return;
         }
 
-        if (_commands is null || pen.IsNull || !TryResolvePen(pen, out ColorRgba color, out double thickness))
+        if (_commands is null || pen.IsNull || !TryResolvePen(pen, out ResolvedPen resolvedPen))
         {
             return;
         }
 
-        StrokeLine(_commands, start, endPoint, thickness, color);
+        StrokeLine(_commands, start, endPoint, resolvedPen);
     }
 
     public override void VisitDrawRectangle(Rect rectangle, ResourceHandle brush, ResourceHandle pen)
@@ -665,9 +720,9 @@ public sealed class SlaveGraph : MilCommandVisitor
             FillRectangle(commands, rectangle, paint);
         }
 
-        if (!pen.IsNull && TryResolvePen(pen, out ColorRgba penColor, out double thickness))
+        if (!pen.IsNull && TryResolvePen(pen, out ResolvedPen resolvedPen))
         {
-            StrokeAxisAlignedRect(commands, rectangle, thickness, penColor);
+            StrokeRectangle(commands, rectangle, resolvedPen);
         }
     }
 
@@ -690,9 +745,9 @@ public sealed class SlaveGraph : MilCommandVisitor
             FillRoundedRectangle(commands, rectangle, radiusX, radiusY, paint);
         }
 
-        if (!pen.IsNull && TryResolvePen(pen, out ColorRgba penColor, out double thickness))
+        if (!pen.IsNull && TryResolvePen(pen, out ResolvedPen resolvedPen))
         {
-            StrokeRoundedRectangle(commands, rectangle, radiusX, radiusY, thickness, penColor);
+            StrokeRoundedRectangle(commands, rectangle, radiusX, radiusY, resolvedPen);
         }
     }
 
@@ -715,9 +770,9 @@ public sealed class SlaveGraph : MilCommandVisitor
             FillEllipseGeometry(commands, center, radiusX, radiusY, paint);
         }
 
-        if (!pen.IsNull && TryResolvePen(pen, out ColorRgba penColor, out double thickness))
+        if (!pen.IsNull && TryResolvePen(pen, out ResolvedPen resolvedPen))
         {
-            StrokeEllipse(commands, center, radiusX, radiusY, thickness, penColor);
+            StrokeEllipse(commands, center, radiusX, radiusY, resolvedPen);
         }
     }
 
@@ -2131,9 +2186,8 @@ public sealed class SlaveGraph : MilCommandVisitor
             commands.PushTransform(transform);
         }
 
-        ColorRgba penColor = default;
-        double penThickness = 0;
-        bool hasPen = !pen.IsNull && TryResolvePen(pen, out penColor, out penThickness);
+        ResolvedPen resolvedPen = default;
+        bool hasPen = !pen.IsNull && TryResolvePen(pen, out resolvedPen);
 
 
         if (geometry.Kind == SlotKind.RectangleGeometry)
@@ -2154,11 +2208,11 @@ public sealed class SlaveGraph : MilCommandVisitor
             {
                 if (geometry.RadiusX > 0 || geometry.RadiusY > 0)
                 {
-                    StrokeRoundedRectangle(commands, geometry.Rectangle, geometry.RadiusX, geometry.RadiusY, penThickness, penColor);
+                    StrokeRoundedRectangle(commands, geometry.Rectangle, geometry.RadiusX, geometry.RadiusY, resolvedPen);
                 }
                 else
                 {
-                    StrokeAxisAlignedRect(commands, geometry.Rectangle, penThickness, penColor);
+                    StrokeRectangle(commands, geometry.Rectangle, resolvedPen);
                 }
             }
         }
@@ -2171,19 +2225,19 @@ public sealed class SlaveGraph : MilCommandVisitor
 
             if (hasPen)
             {
-                StrokeEllipse(commands, geometry.Center, geometry.RadiusX, geometry.RadiusY, penThickness, penColor);
+                StrokeEllipse(commands, geometry.Center, geometry.RadiusX, geometry.RadiusY, resolvedPen);
             }
         }
         else if (geometry.Kind == SlotKind.LineGeometry)
         {
             if (hasPen)
             {
-                StrokeLine(commands, geometry.Start, geometry.End, penThickness, penColor);
+                StrokeLine(commands, geometry.Start, geometry.End, resolvedPen);
             }
         }
         else if (geometry.Kind == SlotKind.PathGeometry)
         {
-            DrawPathGeometry(commands, geometry, hasFill, fill, hasPen, penThickness, penColor);
+            DrawPathGeometry(commands, geometry, hasFill, fill, hasPen, resolvedPen);
         }
 
         if (pushTransform)
@@ -2193,10 +2247,11 @@ public sealed class SlaveGraph : MilCommandVisitor
     }
 
     /// <summary>
-    /// Renders a MIL path stream: flatten via Nova.Geometry2D, tessellate the fill, and
-    /// widen the stroke outline with <see cref="Widener"/> honoring joins/caps.
+    /// Renders a MIL path stream: flatten via Nova.Geometry2D, tessellate ALL filled figures
+    /// together honoring <see cref="FillRule"/>, and widen stroked outlines honoring caps, joins,
+    /// miter limit, dashes, and gradient/solid pen brushes.
     /// </summary>
-    private void DrawPathGeometry(IRasterCommandList commands, Slot geometry, bool hasFill, BrushPaint fill, bool hasPen, double penThickness, ColorRgba penColor)
+    private void DrawPathGeometry(IRasterCommandList commands, Slot geometry, bool hasFill, BrushPaint fill, bool hasPen, ResolvedPen pen)
     {
         if (geometry.PathData.Length == 0)
         {
@@ -2206,48 +2261,206 @@ public sealed class SlaveGraph : MilCommandVisitor
         IReadOnlyList<Contour> contours = MilPathFlattener.Flatten(geometry.PathData, MilPathFlattener.DefaultTolerance);
         if (hasFill)
         {
-            foreach (Contour contour in contours)
-            {
-                if (!contour.IsFilled || contour.ReadOnlySpan.Length < 3)
-                {
-                    continue;
-                }
-
-                FillContour(commands, contour.ReadOnlySpan, contour.Bounds(), fill);
-            }
+            FillPathContours(commands, contours, geometry.FillRule, fill);
         }
 
         if (hasPen)
         {
-            var pen = new PenStyle(penThickness, PenLineJoin.Miter, PenLineCap.Flat, PenLineCap.Flat);
             foreach (Contour contour in contours)
             {
-                if (contour.IsClosed)
-                {
-                    (Contour outer, Contour? inner) = Widener.WidenClosed(contour.ReadOnlySpan, pen);
-                    if (inner is not null)
-                    {
-                        FillTessellatedRing(commands, outer, inner, penColor);
-                    }
-                    else
-                    {
-                        FillTessellatedContour(commands, outer.ReadOnlySpan, penColor);
-                    }
-                }
-                else if (contour.ReadOnlySpan.Length >= 2)
-                {
-                    Contour outline = Widener.WidenOpen(contour.ReadOnlySpan, pen);
-                    FillTessellatedContour(commands, outline.ReadOnlySpan, penColor);
-                }
+                StrokeContour(commands, contour.ReadOnlySpan, contour.IsClosed, pen);
             }
         }
     }
 
-    /// <summary>
-    /// Fills the ring between an outer and inner loop (a stroked closed contour) using
-    /// even-odd across both, so the interior stays hollow.
-    /// </summary>
-    private static void FillTessellatedRing(IRasterCommandList commands, Contour outer, Contour inner, ColorRgba color)
+    /// <summary>Tessellates all filled contours of one PathGeometry together under <paramref name="fillRule"/>
+    /// so multi-figure holes (EvenOdd) and overlapping figures (NonZero) render accurately.</summary>
+    private void FillPathContours(IRasterCommandList commands, IReadOnlyList<Contour> contours, FillRule fillRule, BrushPaint fill)
+    {
+        List<Contour> filled = [];
+        double minX = double.PositiveInfinity;
+        double minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double maxY = double.NegativeInfinity;
+        foreach (Contour contour in contours)
+        {
+            if (!contour.IsFilled || contour.ReadOnlySpan.Length < 3)
+            {
+                continue;
+            }
+
+            filled.Add(contour);
+            Rect b = contour.Bounds();
+            if (!b.IsEmpty)
+            {
+                minX = Math.Min(minX, b.X);
+                minY = Math.Min(minY, b.Y);
+                maxX = Math.Max(maxX, b.X + b.Width);
+                maxY = Math.Max(maxY, b.Y + b.Height);
+            }
+        }
+
+        if (filled.Count == 0 || double.IsPositiveInfinity(minX))
+        {
+            return;
+        }
+
+        Rect unionBounds = new(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY));
+        if (filled.Count == 1 && fill.Kind is BrushKind.Visual or BrushKind.Image)
+        {
+            FillContour(commands, filled[0].ReadOnlySpan, unionBounds, fill);
+            return;
+        }
+
+        if (fill.Kind == BrushKind.Visual)
+        {
+            DrawVisualBrushFill(commands, unionBounds, fill);
+            return;
+        }
+
+        ReadOnlySpan<Contour> filledSpan = CollectionsMarshal.AsSpan(filled);
+        int required = Tessellator.FillPathRequired(filledSpan, fillRule);
+        if (required <= 0)
+        {
+            return;
+        }
+
+        Point[] triangles = new Point[required];
+        int written = Tessellator.FillPath(filledSpan, fillRule, triangles);
+        if (written <= 0)
+        {
+            return;
+        }
+
+        ReadOnlySpan<Point> verts = triangles.AsSpan(0, written);
+        if (fill.Kind == BrushKind.Solid)
+        {
+            commands.FillTriangles(verts, fill.Color);
+        }
+        else if (fill.Kind is BrushKind.LinearGradient or BrushKind.RadialGradient)
+        {
+            FillGradientTriangles(commands, verts, unionBounds, fill);
+        }
+        else if (fill.Kind == BrushKind.Image)
+        {
+            DrawImageBrushFill(commands, unionBounds, fill, filled[0].ReadOnlySpan);
+        }
+    }
+
+    private void StrokeLine(IRasterCommandList commands, Point start, Point endPoint, ResolvedPen pen)
+    {
+        bool simpleFlat = !pen.HasDashes
+            && pen.Style.StartCap == PenLineCap.Flat
+            && pen.Style.EndCap == PenLineCap.Flat
+            && pen.Paint.Kind == BrushKind.Solid;
+        if (simpleFlat)
+        {
+            StrokeLine(commands, start, endPoint, pen.Style.Thickness, pen.Color);
+            return;
+        }
+
+        ReadOnlySpan<Point> pts = [start, endPoint];
+        StrokeContour(commands, pts, isClosed: false, pen);
+    }
+
+    private void StrokeRectangle(IRasterCommandList commands, Rect rect, ResolvedPen pen)
+    {
+        if (rect.IsEmpty)
+        {
+            return;
+        }
+
+        bool simpleAxisAligned = !pen.HasDashes
+            && pen.Style.Join == PenLineJoin.Miter
+            && pen.Paint.Kind == BrushKind.Solid;
+        if (simpleAxisAligned)
+        {
+            StrokeAxisAlignedRect(commands, rect, pen.Style.Thickness, pen.Color);
+            return;
+        }
+
+        ReadOnlySpan<Point> corners =
+        [
+            new Point(rect.X, rect.Y),
+            new Point(rect.X + rect.Width, rect.Y),
+            new Point(rect.X + rect.Width, rect.Y + rect.Height),
+            new Point(rect.X, rect.Y + rect.Height)
+        ];
+        StrokeContour(commands, corners, isClosed: true, pen);
+    }
+
+    private void StrokeContour(IRasterCommandList commands, ReadOnlySpan<Point> points, bool isClosed, ResolvedPen pen)
+    {
+        int minPts = isClosed ? 3 : 2;
+        if (points.Length < minPts || pen.Style.Thickness <= 0)
+        {
+            return;
+        }
+
+        Rect strokeBounds = ComputeStrokeBounds(points, pen.Style.Thickness);
+
+        if (pen.HasDashes)
+        {
+            IReadOnlyList<Contour> dashes = Widener.DashContour(points, isClosed, pen.Style.Thickness, pen.Dashes, pen.DashOffset);
+            for (int i = 0; i < dashes.Count; i++)
+            {
+                PenLineCap startCap = (!isClosed && i == 0) ? pen.Style.StartCap : pen.DashCap;
+                PenLineCap endCap = (!isClosed && i == dashes.Count - 1) ? pen.Style.EndCap : pen.DashCap;
+                var dashPen = new PenStyle(pen.Style.Thickness, pen.Style.Join, startCap, endCap, pen.Style.MiterLimit);
+                Contour outline = Widener.WidenOpen(dashes[i].ReadOnlySpan, dashPen);
+                FillStrokeOutline(commands, outline.ReadOnlySpan, strokeBounds, pen);
+            }
+
+            return;
+        }
+
+        if (isClosed)
+        {
+            (Contour outer, Contour? inner) = Widener.WidenClosed(points, pen.Style);
+            if (inner is not null)
+            {
+                FillStrokeRing(commands, outer, inner, strokeBounds, pen);
+            }
+            else
+            {
+                FillStrokeOutline(commands, outer.ReadOnlySpan, strokeBounds, pen);
+            }
+        }
+        else
+        {
+            Contour outline = Widener.WidenOpen(points, pen.Style);
+            FillStrokeOutline(commands, outline.ReadOnlySpan, strokeBounds, pen);
+        }
+    }
+
+    private void FillStrokeOutline(IRasterCommandList commands, ReadOnlySpan<Point> outline, Rect bounds, ResolvedPen pen)
+    {
+        if (outline.Length < 3)
+        {
+            return;
+        }
+
+        if (pen.Paint.Kind == BrushKind.Solid)
+        {
+            FillTessellatedContour(commands, outline, pen.Color);
+            return;
+        }
+
+        int required = Tessellator.FillRequired(outline, FillRule.EvenOdd);
+        if (required <= 0)
+        {
+            return;
+        }
+
+        Point[] triangles = new Point[required];
+        int written = Tessellator.Fill(outline, FillRule.EvenOdd, triangles);
+        if (written > 0)
+        {
+            FillStrokeTriangles(commands, triangles.AsSpan(0, written), bounds, pen);
+        }
+    }
+
+    private void FillStrokeRing(IRasterCommandList commands, Contour outer, Contour inner, Rect bounds, ResolvedPen pen)
     {
         Contour[] rings = [outer, inner];
         int required = Tessellator.FillPathRequired(rings, FillRule.EvenOdd);
@@ -2260,11 +2473,41 @@ public sealed class SlaveGraph : MilCommandVisitor
         int written = Tessellator.FillPath(rings, FillRule.EvenOdd, triangles);
         if (written > 0)
         {
-            commands.FillTriangles(triangles.AsSpan(0, written), color);
+            FillStrokeTriangles(commands, triangles.AsSpan(0, written), bounds, pen);
         }
     }
 
-    private static void StrokeRoundedRectangle(IRasterCommandList commands, Rect rect, double radiusX, double radiusY, double thickness, ColorRgba color)
+    private void FillStrokeTriangles(IRasterCommandList commands, ReadOnlySpan<Point> triangles, Rect bounds, ResolvedPen pen)
+    {
+        if (Presenter is not null && pen.Paint.Kind is BrushKind.LinearGradient or BrushKind.RadialGradient)
+        {
+            FillGradientTriangles(commands, triangles, bounds, pen.Paint);
+        }
+        else
+        {
+            commands.FillTriangles(triangles, pen.Color);
+        }
+    }
+
+    private static Rect ComputeStrokeBounds(ReadOnlySpan<Point> points, double thickness)
+    {
+        double minX = double.PositiveInfinity;
+        double minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double maxY = double.NegativeInfinity;
+        for (int i = 0; i < points.Length; i++)
+        {
+            minX = Math.Min(minX, points[i].X);
+            minY = Math.Min(minY, points[i].Y);
+            maxX = Math.Max(maxX, points[i].X);
+            maxY = Math.Max(maxY, points[i].Y);
+        }
+
+        double pad = thickness * 0.5;
+        return new Rect(minX - pad, minY - pad, (maxX - minX) + thickness, (maxY - minY) + thickness);
+    }
+
+    private void StrokeRoundedRectangle(IRasterCommandList commands, Rect rect, double radiusX, double radiusY, ResolvedPen pen)
     {
         if (rect.IsEmpty)
         {
@@ -2275,7 +2518,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         double ry = Math.Min(Math.Max(0, radiusY), rect.Height * 0.5);
         if (rx <= 0 || ry <= 0)
         {
-            StrokeAxisAlignedRect(commands, rect, thickness, color);
+            StrokeRectangle(commands, rect, pen);
             return;
         }
 
@@ -2283,20 +2526,10 @@ public sealed class SlaveGraph : MilCommandVisitor
         BuildRoundedRect(path, rect, rx, ry);
         List<Point> contour = [];
         path.Flatten(FlattenTolerance, contour);
-        (Contour outer, Contour? inner) = Widener.WidenClosed(
-            CollectionsMarshal.AsSpan(contour),
-            new PenStyle(thickness, PenLineJoin.Miter, PenLineCap.Flat, PenLineCap.Flat));
-        if (inner is not null)
-        {
-            FillTessellatedRing(commands, outer, inner, color);
-        }
-        else
-        {
-            FillTessellatedContour(commands, outer.ReadOnlySpan, color);
-        }
+        StrokeContour(commands, CollectionsMarshal.AsSpan(contour), isClosed: true, pen);
     }
 
-    private static void StrokeEllipse(IRasterCommandList commands, Point center, double radiusX, double radiusY, double thickness, ColorRgba color)
+    private void StrokeEllipse(IRasterCommandList commands, Point center, double radiusX, double radiusY, ResolvedPen pen)
     {
         if (radiusX <= 0 || radiusY <= 0)
         {
@@ -2307,17 +2540,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         BuildEllipse(path, center, radiusX, radiusY);
         List<Point> contour = [];
         path.Flatten(FlattenTolerance, contour);
-        (Contour outer, Contour? inner) = Widener.WidenClosed(
-            CollectionsMarshal.AsSpan(contour),
-            new PenStyle(thickness, PenLineJoin.Miter, PenLineCap.Flat, PenLineCap.Flat));
-        if (inner is not null)
-        {
-            FillTessellatedRing(commands, outer, inner, color);
-        }
-        else
-        {
-            FillTessellatedContour(commands, outer.ReadOnlySpan, color);
-        }
+        StrokeContour(commands, CollectionsMarshal.AsSpan(contour), isClosed: true, pen);
     }
 
     private enum BrushKind
@@ -2376,10 +2599,20 @@ public sealed class SlaveGraph : MilCommandVisitor
         return true;
     }
 
-    private bool TryResolvePen(ResourceHandle handle, out ColorRgba color, out double thickness)
+    private readonly record struct ResolvedPen(
+        BrushPaint Paint,
+        ColorRgba Color,
+        PenStyle Style,
+        PenLineCap DashCap,
+        double[] Dashes,
+        double DashOffset)
     {
-        color = default;
-        thickness = 0;
+        public bool HasDashes => Dashes.Length > 0;
+    }
+
+    private bool TryResolvePen(ResourceHandle handle, out ResolvedPen pen)
+    {
+        pen = default;
         if (handle.IsNull ||
             !_resources.TryGetValue(handle.Value, out Slot? slot) ||
             slot.Kind != SlotKind.Pen ||
@@ -2388,17 +2621,31 @@ public sealed class SlaveGraph : MilCommandVisitor
             return false;
         }
 
-        thickness = slot.Thickness;
-        if (TryResolveSolidColor(slot.Brush, out color))
+        double[] dashes = [];
+        double dashOffset = 0;
+        if (!slot.DashStyle.IsNull &&
+            _resources.TryGetValue(slot.DashStyle.Value, out Slot? dashSlot) &&
+            dashSlot.Kind == SlotKind.DashStyle &&
+            dashSlot.Dashes.Length > 0)
         {
+            dashes = dashSlot.Dashes;
+            dashOffset = dashSlot.DashOffset;
+        }
+
+        var style = new PenStyle(slot.Thickness, slot.LineJoin, slot.StartLineCap, slot.EndLineCap, slot.MiterLimit);
+
+        if (TryResolveSolidColor(slot.Brush, out ColorRgba solidColor))
+        {
+            pen = new ResolvedPen(
+                new BrushPaint(BrushKind.Solid, solidColor, slot.Brush, 1.0),
+                solidColor,
+                style,
+                slot.DashCap,
+                dashes,
+                dashOffset);
             return true;
         }
 
-        // The MIL wire carries no per-vertex pen colors, so a gradient pen cannot be
-        // stroked with its true gradient. Degrade to the gradient's strongest stop
-        // instead of silently dropping the stroke — Fluent's ButtonBorderBrush is a
-        // 3px absolute gradient, and dropping it removed card and button borders
-        // entirely while Classic/Aero (solid brushes) kept theirs.
         if (slot.Brush.IsNull ||
             !_resources.TryGetValue(slot.Brush.Value, out Slot? brushSlot) ||
             brushSlot.Kind is not (SlotKind.LinearGradientBrush or SlotKind.RadialGradientBrush) ||
@@ -2421,7 +2668,17 @@ public sealed class SlaveGraph : MilCommandVisitor
             return false;
         }
 
-        color = WithOpacity(SrgbEncode(strongest), brushSlot.Opacity);
+        ColorRgba fallbackColor = WithOpacity(SrgbEncode(strongest), brushSlot.Opacity);
+        BrushKind paintKind = brushSlot.Kind == SlotKind.LinearGradientBrush
+            ? BrushKind.LinearGradient
+            : BrushKind.RadialGradient;
+        pen = new ResolvedPen(
+            new BrushPaint(paintKind, fallbackColor, slot.Brush, brushSlot.Opacity),
+            fallbackColor,
+            style,
+            slot.DashCap,
+            dashes,
+            dashOffset);
         return true;
     }
 
@@ -3831,6 +4088,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         EllipseGeometry,
         PathGeometry,
         Pen,
+        DashStyle,
         GlyphRun,
         RenderData,
         BitmapSource,
@@ -3861,6 +4119,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         public Matrix3x2 Matrix;
         public ResourceHandle[] TransformChildren = [];
         public byte[] PathData = [];
+        public FillRule FillRule = FillRule.EvenOdd;
         public Rect Rectangle;
         public double RadiusX;
         public double RadiusY;
@@ -3869,6 +4128,14 @@ public sealed class SlaveGraph : MilCommandVisitor
         public Point Center;
         public Point GradientOrigin;
         public double Thickness;
+        public double MiterLimit = 10.0;
+        public PenLineCap StartLineCap;
+        public PenLineCap EndLineCap;
+        public PenLineCap DashCap;
+        public PenLineJoin LineJoin;
+        public ResourceHandle DashStyle;
+        public double DashOffset;
+        public double[] Dashes = [];
         public ResourceHandle Brush;
         public FontFaceToken Font;
         public Point Origin;

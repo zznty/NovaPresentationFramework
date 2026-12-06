@@ -184,19 +184,34 @@ public static class Widener
         int count = 0;
         for (int i = 0; i < n; i++)
         {
-            count += bevel[i] ? 2 : 1;
+            count += (pen.Join != PenLineJoin.Miter || bevel[i]) ? 2 : 1;
         }
 
         dst.Clear();
         dst.Capacity = Math.Max(dst.Capacity, count);
         for (int i = 0; i < n; i++)
         {
-            if (bevel[i])
+            Point inDir = dirs[(i + n - 1) % n];
+            Point outDir = dirs[i];
+            Point nIn = orientation > 0 ? Perp(inDir) : Scale(Perp(inDir), -1);
+            Point nOut = orientation > 0 ? Perp(outDir) : Scale(Perp(outDir), -1);
+
+            // Outer corners have cross(inDir, outDir) aligned with orientation when offset < 0
+            // (outer loop) or opposite when offset > 0 (inner loop). Only outer turns need
+            // bevel/round join geometry; inner turns stay mitered.
+            double turn = (inDir.X * outDir.Y) - (inDir.Y * outDir.X);
+            bool isOuterTurn = (turn * orientation * offset) < -1e-12;
+
+            if (pen.Join == PenLineJoin.Round && isOuterTurn)
             {
-                Point inDir = dirs[(i + n - 1) % n];
-                Point outDir = dirs[i];
-                Point nIn = orientation > 0 ? Perp(inDir) : Scale(Perp(inDir), -1);
-                Point nOut = orientation > 0 ? Perp(outDir) : Scale(Perp(outDir), -1);
+                Point rayFrom = offset < 0 ? Scale(nIn, -1) : nIn;
+                Point rayTo = offset < 0 ? Scale(nOut, -1) : nOut;
+                dst.Add(Offset(points[i], nIn, offset));
+                AppendArc(dst, points[i], rayFrom, rayTo, Math.Abs(offset));
+                dst.Add(Offset(points[i], nOut, offset));
+            }
+            else if ((pen.Join == PenLineJoin.Bevel && isOuterTurn) || bevel[i])
+            {
                 dst.Add(Offset(points[i], nIn, offset));
                 dst.Add(Offset(points[i], nOut, offset));
             }
@@ -205,6 +220,157 @@ public static class Widener
                 dst.Add(miter[i]);
             }
         }
+    }
+
+    /// <summary>
+    /// Splits an open or closed polyline into dashed open sub-polylines according to WPF
+    /// <c>DashStyle</c> semantics (dash/gap lengths are multiples of <paramref name="thickness"/>;
+    /// odd-length dash arrays repeat to form even on/off pairs). Returns an empty list if
+    /// <paramref name="dashes"/> is empty or has non-positive pattern length.
+    /// </summary>
+    public static IReadOnlyList<Contour> DashContour(
+        ReadOnlySpan<Point> points,
+        bool isClosed,
+        double thickness,
+        ReadOnlySpan<double> dashes,
+        double dashOffset)
+    {
+        List<Contour> result = [];
+        int minPts = isClosed ? 3 : 2;
+        if (points.Length < minPts || thickness <= 0 || dashes.Length == 0)
+        {
+            return result;
+        }
+
+        // Odd dash arrays repeat once so every dash has a matching gap (WPF DashStyle contract).
+        int patternCount = (dashes.Length & 1) == 0 ? dashes.Length : dashes.Length * 2;
+        double[] pattern = new double[patternCount];
+        double totalPattern = 0;
+        for (int i = 0; i < patternCount; i++)
+        {
+            double len = Math.Max(0.0, dashes[i % dashes.Length]) * thickness;
+            pattern[i] = len;
+            totalPattern += len;
+        }
+
+        if (totalPattern <= MinLength)
+        {
+            return result;
+        }
+
+        // Normalize dashOffset (in thickness units) into [0, totalPattern).
+        double phase = (dashOffset * thickness) % totalPattern;
+        if (phase < 0)
+        {
+            phase += totalPattern;
+        }
+
+        int patIdx = 0;
+        while (patIdx < patternCount - 1 && phase >= pattern[patIdx])
+        {
+            phase -= pattern[patIdx];
+            patIdx++;
+        }
+
+        double remainingInRun = pattern[patIdx] - phase;
+        bool drawing = (patIdx & 1) == 0;
+
+        int segCount = isClosed ? points.Length : points.Length - 1;
+        Contour? current = null;
+
+        for (int s = 0; s < segCount; s++)
+        {
+            Point a = points[s];
+            Point b = points[(s + 1) % points.Length];
+            double dx = b.X - a.X;
+            double dy = b.Y - a.Y;
+            double segLen = Math.Sqrt((dx * dx) + (dy * dy));
+            if (segLen <= MinLength)
+            {
+                continue;
+            }
+
+            double walked = 0;
+            while (walked < segLen - MinLength)
+            {
+                if (remainingInRun <= MinLength)
+                {
+                    if (drawing)
+                    {
+                        // Zero-length dash: emit a tiny degenerate segment so round/square dash caps render dots.
+                        double t = walked / segLen;
+                        Point p = new(a.X + (dx * t), a.Y + (dy * t));
+                        var dot = new Contour(isClosed: false);
+                        dot.Points.Add(p);
+                        dot.Points.Add(new Point(p.X + (dx / segLen * 1e-4), p.Y + (dy / segLen * 1e-4)));
+                        result.Add(dot);
+                    }
+
+                    if (current is not null)
+                    {
+                        if (current.Points.Count >= 2)
+                        {
+                            result.Add(current);
+                        }
+
+                        current = null;
+                    }
+
+                    patIdx = (patIdx + 1) % patternCount;
+                    drawing = (patIdx & 1) == 0;
+                    remainingInRun = pattern[patIdx];
+                    continue;
+                }
+
+                double step = Math.Min(segLen - walked, remainingInRun);
+                double t0 = walked / segLen;
+                double t1 = (walked + step) / segLen;
+                Point p0 = new(a.X + (dx * t0), a.Y + (dy * t0));
+                Point p1 = new(a.X + (dx * t1), a.Y + (dy * t1));
+
+                if (drawing)
+                {
+                    if (current is null)
+                    {
+                        current = new Contour(isClosed: false);
+                        current.Points.Add(p0);
+                    }
+                    else if (!Approximately(current.Points[^1], p0))
+                    {
+                        current.Points.Add(p0);
+                    }
+
+                    current.Points.Add(p1);
+                }
+
+                walked += step;
+                remainingInRun -= step;
+
+                if (remainingInRun <= MinLength)
+                {
+                    if (current is not null)
+                    {
+                        if (current.Points.Count >= 2)
+                        {
+                            result.Add(current);
+                        }
+
+                        current = null;
+                    }
+
+                    patIdx = (patIdx + 1) % patternCount;
+                    drawing = (patIdx & 1) == 0;
+                    remainingInRun = pattern[patIdx];
+                }
+            }
+        }
+
+        if (current is not null && current.Points.Count >= 2)
+        {
+            result.Add(current);
+        }
+
+        return result;
     }
 
     /// <summary>Left join at an interior vertex between the incoming and outgoing edges.</summary>

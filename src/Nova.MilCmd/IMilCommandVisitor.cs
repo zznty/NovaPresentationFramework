@@ -120,6 +120,12 @@ public interface IMilCommandVisitor
 
     public void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, ReadOnlySpan<byte> pathData);
 
+    public void VisitPathGeometry(ResourceHandle handle, ResourceHandle transform, uint fillRule, ReadOnlySpan<byte> pathData)
+    {
+        _ = fillRule;
+        VisitPathGeometry(handle, transform, pathData);
+    }
+
     public void VisitRectangleGeometry(ResourceHandle handle, Rect rectangle, double radiusX, double radiusY, ResourceHandle transform);
 
     public void VisitLineGeometry(ResourceHandle handle, Point start, Point endPoint, ResourceHandle transform);
@@ -127,6 +133,32 @@ public interface IMilCommandVisitor
     public void VisitEllipseGeometry(ResourceHandle handle, Point center, double radiusX, double radiusY, ResourceHandle transform);
 
     public void VisitPen(ResourceHandle handle, ResourceHandle brush, double thickness, double miterLimit);
+
+    public void VisitPen(
+        ResourceHandle handle,
+        ResourceHandle brush,
+        double thickness,
+        double miterLimit,
+        uint startLineCap,
+        uint endLineCap,
+        uint dashCap,
+        uint lineJoin,
+        ResourceHandle dashStyle)
+    {
+        _ = startLineCap;
+        _ = endLineCap;
+        _ = dashCap;
+        _ = lineJoin;
+        _ = dashStyle;
+        VisitPen(handle, brush, thickness, miterLimit);
+    }
+
+    public void VisitDashStyle(ResourceHandle handle, double offset, ReadOnlySpan<double> dashes)
+    {
+        _ = handle;
+        _ = offset;
+        _ = dashes;
+    }
 
     public void VisitGlyphRunCreate(
         ResourceHandle handle,
