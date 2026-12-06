@@ -1,0 +1,50 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+index f862ff3..a878d71 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+@@ -518,6 +518,45 @@
+ 
+             if (!_uri.IsFile)
+             {
++                // Match Factory.GetFontCollection (patch 0031): probe stream-backed
++                // URIs (pack://application, etc.) so FontFile.Analyze agrees with the
++                // stream loader instead of unconditionally returning E_FILEFORMAT.
++                Stream stream = null;
++                try
++                {
++                    System.Net.WebResponse response = MS.Internal.WpfWebRequestHelper.CreateRequestAndGetResponse(_uri);
++                    stream = response.GetResponseStream();
++                    if (stream != null)
++                    {
++                        byte[] header = new byte[4];
++                        int read = stream.Read(header, 0, header.Length);
++                        if (read >= 4)
++                        {
++                            // TrueType (00 01 00 00 / 'true'), OpenType CFF ('OTTO'), TrueType Collection ('ttcf').
++                            if (header[0] == (byte)'O' && header[1] == (byte)'T' && header[2] == (byte)'T' && header[3] == (byte)'O')
++                            {
++                                dwriteFontFileType = Native.DWRITE_FONT_FILE_TYPE.DWRITE_FONT_FILE_TYPE_CFF;
++                                dwriteFontFaceType = Native.DWRITE_FONT_FACE_TYPE.DWRITE_FONT_FACE_TYPE_CFF;
++                            }
++                            else if (header[0] == (byte)'t' && header[1] == (byte)'t' && header[2] == (byte)'c' && header[3] == (byte)'f')
++                            {
++                                dwriteFontFileType = Native.DWRITE_FONT_FILE_TYPE.DWRITE_FONT_FILE_TYPE_TRUETYPE_COLLECTION;
++                                dwriteFontFaceType = Native.DWRITE_FONT_FACE_TYPE.DWRITE_FONT_FACE_TYPE_TRUETYPE_COLLECTION;
++                            }
++
++                            numberOfFaces = 1;
++                            return true;
++                        }
++                    }
++                }
++                catch (Exception ex) when (!ex.IsCriticalException())
++                {
++                }
++                finally
++                {
++                    stream?.Dispose();
++                }
++
+                 hr = unchecked((int)0x88985000L);
+                 return false;
+             }

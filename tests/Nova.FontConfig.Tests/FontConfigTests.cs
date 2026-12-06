@@ -98,4 +98,26 @@ public sealed class FontConfigTests
         FontMatch m2 = second.Match(new FontQuery("Nova Fluent Icons"));
         Assert.Equal("Nova Fluent Icons", m2.Family);
     }
+
+    [Fact]
+    public void Dispose_OneInstance_DoesNotBreakSiblingInstance()
+    {
+        using FontConfigLibrary sibling = new();
+        using (FontConfigLibrary ephemeral = new())
+        {
+            _ = ephemeral.Match(new FontQuery("sans-serif"));
+        }
+
+        FontMatch match = sibling.Match(new FontQuery("DejaVu Sans"));
+        Assert.True(File.Exists(match.FilePath));
+        Assert.False(string.IsNullOrWhiteSpace(match.Family));
+    }
+
+    [Fact]
+    public void Match_CompositeFamilyList_SplitsEntriesForFontConfig()
+    {
+        using FontConfigLibrary library = new();
+        FontMatch match = library.Match(new FontQuery("NonExistentNovaFamily12345, DejaVu Sans"));
+        Assert.Equal("DejaVu Sans", match.Family);
+    }
 }

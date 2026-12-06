@@ -18,21 +18,35 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
 
     private bool _disposed;
 
-    /// <summary>Font files registered via <see cref="RegisterAppFont"/>; re-applied on every
-    /// <see cref="FontConfigLibrary"/> construction (each ctor re-runs FcInit, which rebuilds
-    /// the global config, so registered app fonts would otherwise be lost on FcFini/dispose).</summary>
+    private static bool s_fcInitialized;
+
+    /// <summary>Font files registered via <see cref="RegisterAppFont"/>; applied once
+    /// fontconfig is initialized.</summary>
     private static readonly List<string> AppFonts = [];
 
     public FontConfigLibrary()
     {
-        if (FcInit() == 0)
-        {
-            throw new FontConfigException("fontconfig initialization failed.");
-        }
-
-        RegisterBundledFonts();
-        ReapplyAppFonts();
+        EnsureInitialized();
         IsInitialized = true;
+    }
+
+    private static void EnsureInitialized()
+    {
+        lock (AppFonts)
+        {
+            if (!s_fcInitialized)
+            {
+                if (FcInit() == 0)
+                {
+                    throw new FontConfigException("fontconfig initialization failed.");
+                }
+
+                s_fcInitialized = true;
+            }
+
+            RegisterBundledFontsLocked();
+            ReapplyAppFontsLocked();
+        }
     }
 
     /// <summary>
@@ -42,7 +56,7 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
     /// equivalent of the Windows system font registry carrying Segoe Fluent Icons.
     /// A fixed file, not a directory scan: the port ships exactly this font.
     /// </summary>
-    private static void RegisterBundledFonts()
+    private static void RegisterBundledFontsLocked()
     {
         string path = Path.Combine(AppContext.BaseDirectory, "fonts", "NovaFluentIcons.ttf");
         if (!File.Exists(path))
@@ -51,22 +65,18 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
         }
 
         string fullPath = Path.GetFullPath(path);
-        lock (AppFonts)
+        if (!AppFonts.Contains(fullPath, StringComparer.Ordinal))
         {
-            if (!AppFonts.Contains(fullPath, StringComparer.Ordinal))
-            {
-                AppFonts.Add(fullPath);
-                _ = AddFontToConfig(fullPath);
-            }
+            AppFonts.Add(fullPath);
+            _ = AddFontToConfig(fullPath);
         }
     }
 
     /// <summary>
     /// Registers a font file with the process fontconfig configuration so family queries can
-    /// resolve it (e.g. the bundled "Nova Fluent Icons" icon font). The registration survives
-    /// later <see cref="FontConfigLibrary"/> construction (each ctor re-applies the registered
-    /// paths after FcInit). Throws if the file is missing or fontconfig rejects it, so a broken
-    /// bundle fails loudly instead of silently resolving tofu.
+    /// resolve it (e.g. the bundled "Nova Fluent Icons" icon font). Throws if the file is
+    /// missing or fontconfig rejects it, so a broken bundle fails loudly instead of silently
+    /// resolving tofu.
     /// </summary>
     public static void RegisterAppFont(string path)
     {
@@ -78,49 +88,48 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
 
         lock (AppFonts)
         {
+            if (!s_fcInitialized)
+            {
+                if (FcInit() == 0)
+                {
+                    throw new FontConfigException("fontconfig initialization failed.");
+                }
+
+                s_fcInitialized = true;
+            }
+
             if (!AppFonts.Contains(fullPath, StringComparer.Ordinal))
             {
                 AppFonts.Add(fullPath);
             }
-        }
 
-        if (AddFontToConfig(fullPath) == 0)
-        {
-            throw new FontConfigException($"fontconfig rejected app font '{fullPath}'");
+            if (AddFontToConfig(fullPath) == 0)
+            {
+                throw new FontConfigException($"fontconfig rejected app font '{fullPath}'");
+            }
         }
     }
 
     /// <summary>
-    /// The Fluent theme names the Windows-only Segoe icon families; map them to the
-    /// bundled NovaFluentIcons so bare family names resolve on Linux the way the Windows
-    /// system font registry resolves them. Composite lists ("A, B") are mapped part-wise.
+    /// Maps Windows-only Segoe icon family names to the bundled NovaFluentIcons so bare or
+    /// composite family lists ("A, B") resolve on Linux.
     /// </summary>
-    private static string MapFamily(string family)
+    private static string MapSingleFamily(string family)
     {
-        string[] parts = family.Split(',');
-        bool mapped = false;
-        for (int i = 0; i < parts.Length; i++)
+        if (family.Equals("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase) ||
+            family.Equals("Segoe MDL2 Assets", StringComparison.OrdinalIgnoreCase))
         {
-            string part = parts[i].Trim();
-            if (part.Equals("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("Segoe MDL2 Assets", StringComparison.OrdinalIgnoreCase))
-            {
-                parts[i] = "Nova Fluent Icons";
-                mapped = true;
-            }
+            return "Nova Fluent Icons";
         }
 
-        return mapped ? string.Join(", ", parts) : family;
+        return family;
     }
 
-    private static void ReapplyAppFonts()
+    private static void ReapplyAppFontsLocked()
     {
-        lock (AppFonts)
+        foreach (string font in AppFonts)
         {
-            foreach (string font in AppFonts)
-            {
-                _ = AddFontToConfig(font);
-            }
+            _ = AddFontToConfig(font);
         }
     }
 
@@ -136,7 +145,6 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        using var family = NativeUtf8.FromString(MapFamily(query.Family));
         IntPtr pattern = FcPatternCreate();
         if (pattern == IntPtr.Zero)
         {
@@ -145,9 +153,32 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
 
         try
         {
-            if (PatternAddString(pattern, FamilyObject, family.Pointer) == 0)
+            string[] parts = query.Family.Split(',');
+            int added = 0;
+            foreach (string rawPart in parts)
             {
-                throw new FontConfigException("failed to set the family on the pattern.");
+                string trimmed = rawPart.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                using var family = NativeUtf8.FromString(MapSingleFamily(trimmed));
+                if (PatternAddString(pattern, FamilyObject, family.Pointer) == 0)
+                {
+                    throw new FontConfigException("failed to set the family on the pattern.");
+                }
+
+                added++;
+            }
+
+            if (added == 0)
+            {
+                using var family = NativeUtf8.FromString(MapSingleFamily(query.Family));
+                if (PatternAddString(pattern, FamilyObject, family.Pointer) == 0)
+                {
+                    throw new FontConfigException("failed to set the family on the pattern.");
+                }
             }
 
             if (PatternAddInteger(pattern, WeightObject, query.Weight) == 0 ||
@@ -261,7 +292,9 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
 
         _disposed = true;
         IsInitialized = false;
-        FcFini();
+        // Never call FcFini() per instance: fontconfig's config is process-global and
+        // tearing it down invalidates every other live FontConfigLibrary and registered
+        // app font on concurrent threads.
     }
 
     private static FontMatch ReadMatch(IntPtr pattern, string fallbackFamily)
@@ -349,10 +382,6 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int FcInit();
-
-    [LibraryImport(NativeLibrary)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial void FcFini();
 
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
