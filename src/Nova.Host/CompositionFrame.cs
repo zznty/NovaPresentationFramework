@@ -102,9 +102,14 @@ public sealed class CompositionFrame : IDisposable
         TargetHandle = handle;
     }
 
-    /// <summary>Resizes the swapchain presenter to the given window size.</summary>
+    /// <summary>Resizes the swapchain presenter to the given window size; empty sizes are ignored (minimized/unmapped window).</summary>
     public void ResizePresenter(PixelSize size)
     {
+        if (size.IsEmpty)
+        {
+            return;
+        }
+
         Presenter.Resize(size);
     }
 
@@ -238,7 +243,11 @@ public sealed class CompositionFrame : IDisposable
 
         if (ev.Kind == SdlEventKind.WindowResized && IsOwnWindow(ev.Window) && Window is not null)
         {
-            Presenter.Resize(Window.PixelSize);
+            PixelSize size = Window.PixelSize;
+            if (!size.IsEmpty)
+            {
+                Presenter.Resize(size);
+            }
         }
 
         result = ev;

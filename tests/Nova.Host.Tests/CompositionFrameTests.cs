@@ -214,6 +214,38 @@ public sealed partial class CompositionFrameTests
         return pixels[(((y * Size) + x) * 4) + channel];
     }
 
+    [Fact]
+    public void ResizePresenter_EmptySize_IsIgnoredWithoutThrow()
+    {
+        using var frame = CompositionFrame.CreateOffscreen(new PixelSize(Size, Size), DeviceOptions);
+        frame.ResizePresenter(new PixelSize(0, 0));
+        Assert.Equal(new PixelSize(Size, Size), frame.Presenter.PixelSize);
+    }
+
+    [Fact]
+    public void WindowCtor_ResizeInvalidatesStaleSurfaceReadbackUntilNextPresent()
+    {
+        using var frame = new CompositionFrame(
+            new WindowOptions
+            {
+                Title = "Nova.Host.Tests",
+                Size = new PixelSize(Size, Size),
+                Hidden = true,
+                Resizable = true
+            },
+            DeviceOptions);
+        frame.Presenter.EnableReadback();
+        frame.Present();
+        Assert.Equal(Size * Size * 4, frame.Presenter.ReadbackRgba().Length);
+
+        frame.Window!.SetPixelSize(Size * 2, Size);
+        frame.ResizePresenter(new PixelSize(Size * 2, Size));
+        _ = Assert.Throws<InvalidOperationException>(() => frame.Presenter.ReadbackRgba());
+
+        frame.Present();
+        Assert.Equal(Size * 2 * Size * 4, frame.Presenter.ReadbackRgba().Length);
+    }
+
     private static void ForceOffscreenDriver()
     {
         // Environment.SetEnvironmentVariable does not reach libc getenv on this runtime,

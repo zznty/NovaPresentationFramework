@@ -45,6 +45,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     private unsafe void* _readbackMapped;
     private PixelSize _readbackSize;
     private bool _readbackEnabled;
+    private bool _readbackValid;
 
     private bool _colorTargetInitialized;
     private bool _disposed;
@@ -249,6 +250,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
 
         TargetSize = newSize;
         _colorTargetInitialized = false;
+        _readbackValid = false;
         ResizeTarget(newSize);
     }
 
@@ -272,51 +274,37 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         int width = TargetSize.Width;
         int height = TargetSize.Height;
         ulong byteCount = (ulong)width * (ulong)height * 4;
-        BufferHandle buffer = CreateBuffer(
-            byteCount,
-            BufferUsageFlags.TransferDstBit,
-            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
-            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
-            out DeviceMemoryHandle memory,
-            out void* mapped);
-        try
+        EnsureReadbackStaging(TargetSize);
+        ImageHandle image = GetColorImage(0);
+        RunCommands(commandBuffer =>
         {
-            ImageHandle image = GetColorImage(0);
-            RunCommands(commandBuffer =>
+            ImageLayout oldLayout = _colorTargetInitialized ? ImageLayout.ColorAttachmentOptimal : ImageLayout.Undefined;
+            AccessFlags srcAccess = _colorTargetInitialized ? AccessFlags.ColorAttachmentWriteBit : AccessFlags.None;
+            PipelineStageFlags srcStage = _colorTargetInitialized ? PipelineStageFlags.ColorAttachmentOutputBit : PipelineStageFlags.TopOfPipeBit;
+            TransitionImage(commandBuffer, image, oldLayout, ImageLayout.TransferSrcOptimal, srcAccess, AccessFlags.TransferReadBit, srcStage, PipelineStageFlags.TransferBit);
+            var region = new BufferImageCopy
             {
-                ImageLayout oldLayout = _colorTargetInitialized ? ImageLayout.ColorAttachmentOptimal : ImageLayout.Undefined;
-                AccessFlags srcAccess = _colorTargetInitialized ? AccessFlags.ColorAttachmentWriteBit : AccessFlags.None;
-                PipelineStageFlags srcStage = _colorTargetInitialized ? PipelineStageFlags.ColorAttachmentOutputBit : PipelineStageFlags.TopOfPipeBit;
-                TransitionImage(commandBuffer, image, oldLayout, ImageLayout.TransferSrcOptimal, srcAccess, AccessFlags.TransferReadBit, srcStage, PipelineStageFlags.TransferBit);
-                var region = new BufferImageCopy
+                BufferOffset = 0,
+                BufferRowLength = 0,
+                BufferImageHeight = 0,
+                ImageSubresource = new ImageSubresourceLayers
                 {
-                    BufferOffset = 0,
-                    BufferRowLength = 0,
-                    BufferImageHeight = 0,
-                    ImageSubresource = new ImageSubresourceLayers
-                    {
-                        AspectMask = ImageAspectFlags.ColorBit,
-                        MipLevel = 0,
-                        BaseArrayLayer = 0,
-                        LayerCount = 1
-                    },
-                    ImageOffset = new Offset3D { X = 0, Y = 0, Z = 0 },
-                    ImageExtent = new Extent3D { Width = (uint)width, Height = (uint)height, Depth = 1 }
-                };
-                Vk.CmdCopyImageToBuffer(commandBuffer, image, ImageLayout.TransferSrcOptimal, buffer, 1, &region);
-                TransitionImage(commandBuffer, image, ImageLayout.TransferSrcOptimal, ImageLayout.ColorAttachmentOptimal, AccessFlags.TransferReadBit, AccessFlags.ColorAttachmentWriteBit, PipelineStageFlags.TransferBit, PipelineStageFlags.ColorAttachmentOutputBit);
-            });
+                    AspectMask = ImageAspectFlags.ColorBit,
+                    MipLevel = 0,
+                    BaseArrayLayer = 0,
+                    LayerCount = 1
+                },
+                ImageOffset = new Offset3D { X = 0, Y = 0, Z = 0 },
+                ImageExtent = new Extent3D { Width = (uint)width, Height = (uint)height, Depth = 1 }
+            };
+            Vk.CmdCopyImageToBuffer(commandBuffer, image, ImageLayout.TransferSrcOptimal, _readbackBuffer, 1, &region);
+            TransitionImage(commandBuffer, image, ImageLayout.TransferSrcOptimal, ImageLayout.ColorAttachmentOptimal, AccessFlags.TransferReadBit, AccessFlags.ColorAttachmentWriteBit, PipelineStageFlags.TransferBit, PipelineStageFlags.ColorAttachmentOutputBit);
+        });
 
-            _colorTargetInitialized = true;
-            byte[] result = new byte[checked((int)byteCount)];
-            Marshal.Copy((nint)mapped, result, 0, result.Length);
-            return result;
-        }
-        finally
-        {
-            Vk.DestroyBuffer(Device.Device, buffer, null);
-            Vk.FreeMemory(Device.Device, memory, null);
-        }
+        _colorTargetInitialized = true;
+        byte[] result = new byte[checked((int)byteCount)];
+        Marshal.Copy((nint)_readbackMapped, result, 0, result.Length);
+        return result;
     }
 
     /// <summary>
@@ -361,9 +349,9 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
             throw new VulkanException("The window surface does not support transfer-source swapchain image usage, so window-presenter readback is unavailable.");
         }
 
-        if (_readbackBuffer == default)
+        if (_readbackBuffer == default || !_readbackValid)
         {
-            throw new InvalidOperationException("No frame has been presented yet; render at least one frame before reading back pixels.");
+            throw new InvalidOperationException("No frame has been presented at the current size; render at least one frame before reading back pixels.");
         }
 
         ulong byteCount = (ulong)_readbackSize.Width * (ulong)_readbackSize.Height * 4;
@@ -783,6 +771,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
             ImageExtent = new Extent3D { Width = width, Height = height, Depth = 1 }
         };
         Vk.CmdCopyImageToBuffer(commandBuffer, colorImage, ImageLayout.TransferSrcOptimal, _readbackBuffer, 1, &region);
+        _readbackValid = true;
         TransitionImage(
             commandBuffer,
             colorImage,
