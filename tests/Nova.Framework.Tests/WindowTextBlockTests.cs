@@ -486,29 +486,30 @@ public sealed partial class WindowTextBlockTests
         {
             var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
 
-            // Left Ctrl (VK 0x11) down: Keyboard.Modifiers must reflect Control and,
-            // on Linux, must not throw DllNotFoundException (no user32 GetKeyState).
+            // Left Ctrl (SDLK_LCTRL = 0x400000E0 -> VK_LCONTROL) down: Keyboard.Modifiers
+            // must reflect Control and, on Linux, must not throw DllNotFoundException.
+            const uint sdlkLCtrl = 0x400000E0;
             source.Dispatch(new SdlEvent(
                 SdlEventKind.KeyDown,
                 WindowHandle.Invalid,
                 Nova.Geometry.Point.Origin,
                 Nova.Geometry.Vector.Zero,
                 Sdl.MouseButton.None,
-                (uint)KeyInterop.VirtualKeyFromKey(Key.LeftCtrl),
+                sdlkLCtrl,
                 null));
             Assert.Equal(ModifierKeys.Control, Keyboard.Modifiers & ModifierKeys.Control);
             Assert.True(Keyboard.IsKeyDown(Key.LeftCtrl));
             Assert.False(Keyboard.IsKeyUp(Key.LeftCtrl));
             Assert.Equal(KeyStates.Down, Keyboard.GetKeyStates(Key.LeftCtrl) & KeyStates.Down);
 
-            // 'A' (VK 0x41) down then up.
+            // 'a' (SDLK_A -> VK_A) down then up.
             source.Dispatch(new SdlEvent(
                 SdlEventKind.KeyDown,
                 WindowHandle.Invalid,
                 Nova.Geometry.Point.Origin,
                 Nova.Geometry.Vector.Zero,
                 Sdl.MouseButton.None,
-                (uint)KeyInterop.VirtualKeyFromKey(Key.A),
+                'a',
                 null));
             Assert.True(Keyboard.IsKeyDown(Key.A));
             source.Dispatch(new SdlEvent(
@@ -517,9 +518,17 @@ public sealed partial class WindowTextBlockTests
                 Nova.Geometry.Point.Origin,
                 Nova.Geometry.Vector.Zero,
                 Sdl.MouseButton.None,
-                (uint)KeyInterop.VirtualKeyFromKey(Key.A),
+                'a',
                 null));
             Assert.False(Keyboard.IsKeyDown(Key.A));
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.KeyUp,
+                WindowHandle.Invalid,
+                Nova.Geometry.Point.Origin,
+                Nova.Geometry.Vector.Zero,
+                Sdl.MouseButton.None,
+                sdlkLCtrl,
+                null));
         }
         finally
         {
