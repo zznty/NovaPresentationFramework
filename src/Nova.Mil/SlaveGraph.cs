@@ -440,6 +440,22 @@ public sealed class SlaveGraph : MilCommandVisitor
         ResourceHandle visual,
         ResourceHandle transform)
     {
+        VisitVisualBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, visual, transform, ResourceHandle.Null);
+    }
+
+    public override void VisitVisualBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle visual,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
         Slot slot = EnsureSlot(handle);
         slot.Kind = SlotKind.VisualBrush;
         slot.Opacity = opacity;
@@ -451,6 +467,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.TileMode = tileMode;
         slot.Visual = visual;
         slot.Transform = transform;
+        slot.RelativeTransform = relativeTransform;
         slot.Version++;
     }
 
@@ -498,6 +515,22 @@ public sealed class SlaveGraph : MilCommandVisitor
         ResourceHandle imageSource,
         ResourceHandle transform)
     {
+        VisitImageBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, imageSource, transform, ResourceHandle.Null);
+    }
+
+    public override void VisitImageBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle imageSource,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
         Slot slot = EnsureSlot(handle);
         slot.Kind = SlotKind.ImageBrush;
         slot.Opacity = opacity;
@@ -509,6 +542,8 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.TileMode = tileMode;
         slot.ImageSource = imageSource;
         slot.Transform = transform;
+        slot.RelativeTransform = relativeTransform;
+        slot.Version++;
     }
 
     public override void VisitTranslateTransform(ResourceHandle handle, double x, double y)
@@ -792,6 +827,18 @@ public sealed class SlaveGraph : MilCommandVisitor
         ReadOnlySpan<ushort> glyphs,
         ReadOnlySpan<float> advances)
     {
+        VisitGlyphRunCreate(handle, font, origin, emSize, glyphs, advances, []);
+    }
+
+    public override void VisitGlyphRunCreate(
+        ResourceHandle handle,
+        FontFaceToken font,
+        Point origin,
+        float emSize,
+        ReadOnlySpan<ushort> glyphs,
+        ReadOnlySpan<float> advances,
+        ReadOnlySpan<float> offsets)
+    {
         Slot slot = EnsureSlot(handle);
         slot.Kind = SlotKind.GlyphRun;
         slot.Font = font;
@@ -799,6 +846,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.EmSize = emSize;
         slot.Glyphs = glyphs.ToArray();
         slot.Advances = advances.ToArray();
+        slot.GlyphOffsets = offsets.ToArray();
         slot.Version++;
     }
 
@@ -1117,14 +1165,28 @@ public sealed class SlaveGraph : MilCommandVisitor
 
     public override void VisitDrawGlyphRun(ResourceHandle foreground, ResourceHandle glyphRun)
     {
-        if (_measuring || _commands is null || _atlas is null)
+        if (!_resources.TryGetValue(glyphRun.Value, out Slot? run) || run.Kind != SlotKind.GlyphRun)
         {
             return;
         }
 
-        if (!TryResolveSolidColor(foreground, out ColorRgba tint) ||
-            !_resources.TryGetValue(glyphRun.Value, out Slot? run) ||
-            run.Kind != SlotKind.GlyphRun)
+        if (_measuring)
+        {
+            double width = 0;
+            for (int i = 0; i < run.Advances.Length; i++)
+            {
+                width += run.Advances[i];
+            }
+
+            if (width > 0 && run.EmSize > 0)
+            {
+                UnionMeasure(new Rect(run.Origin.X, run.Origin.Y - run.EmSize, width, run.EmSize * 1.4));
+            }
+
+            return;
+        }
+
+        if (_commands is null || _atlas is null)
         {
             return;
         }
@@ -1138,21 +1200,114 @@ public sealed class SlaveGraph : MilCommandVisitor
             }
         }
 
-        GlyphAtlas atlas = _atlas;
-        IRasterCommandList commands = _commands;
+        if (TryResolveSolidColor(foreground, out ColorRgba tint))
+        {
+            DrawGlyphQuads(_commands, _atlas, typeface, run, tint);
+            return;
+        }
+
+        // Non-solid foreground brush (LinearGradientBrush, RadialGradientBrush, ImageBrush, etc.):
+        // rasterize glyphs in white into an offscreen mask, paint the foreground brush across the
+        // glyph bounds, modulate by glyph alpha, and draw the textured result.
+        if (Presenter is null || OffscreenFactory is null || !TryResolveBrush(foreground, out BrushPaint brush))
+        {
+            return;
+        }
+
+        Rect glyphBounds = ComputeGlyphRunBounds(_atlas, typeface, run);
+        if (glyphBounds.IsEmpty)
+        {
+            return;
+        }
+
+        PixelSize size = new((int)Math.Ceiling(glyphBounds.Width), (int)Math.Ceiling(glyphBounds.Height));
+        if (size.Width <= 0 || size.Height <= 0)
+        {
+            return;
+        }
+
+        byte[] maskBytes;
+        using (IVulkanPresenter maskPresenter = OffscreenFactory(size))
+        using (var maskAtlas = new GlyphAtlas(maskPresenter, new PixelSize(512, 512)))
+        {
+            maskPresenter.Render(commands =>
+            {
+                commands.Clear(ColorRgba.Transparent);
+                commands.PushTransform(Matrix3x2.Translate(-glyphBounds.Left, -glyphBounds.Top));
+                DrawGlyphQuads(commands, maskAtlas, typeface, run, ColorRgba.White);
+                commands.PopTransform();
+            });
+            maskBytes = maskPresenter.ReadbackRgba().ToArray();
+        }
+
+        byte[] brushBytes;
+        using (IVulkanPresenter brushPresenter = OffscreenFactory(size))
+        {
+            IVulkanPresenter? savedPresenter = Presenter;
+            Presenter = brushPresenter;
+            try
+            {
+                brushPresenter.Render(commands =>
+                {
+                    commands.Clear(ColorRgba.Transparent);
+                    FillRectangle(commands, new Rect(0, 0, size.Width, size.Height), brush);
+                });
+            }
+            finally
+            {
+                Presenter = savedPresenter;
+            }
+
+            brushBytes = brushPresenter.ReadbackRgba().ToArray();
+        }
+
+        byte[] masked = ApplyMaskAlpha(brushBytes, maskBytes, size.Width, size.Height);
+        TextureHandle tex = UploadCachedTexture(size, masked);
+        DrawTextureQuad(_commands, tex, glyphBounds.Left, glyphBounds.Top, size.Width, size.Height);
+    }
+
+    private static Rect ComputeGlyphRunBounds(GlyphAtlas atlas, Typeface typeface, Slot run)
+    {
+        double minX = double.PositiveInfinity;
+        double minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double maxY = double.NegativeInfinity;
         double x = run.Origin.X;
+        float[] offsets = run.GlyphOffsets;
         for (int i = 0; i < run.Glyphs.Length; i++)
         {
             GlyphQuad quad = atlas.GetOrAdd(typeface.FaceId, typeface.Face, run.Glyphs[i], run.EmSize);
-            // Snap the quad to the device pixel grid. Glyphs are rasterized once at an
-            // integer pixel size, and the bilinear sampler softens their edges whenever
-            // the quad lands on fractional coordinates — the source of the blurred text
-            // (every Linux text rasterizer either snaps like this or re-rasterizes per
-            // subpixel position). The advance accumulation stays fractional, so
-            // inter-glyph spacing keeps its ideal average and each glyph's placement
-            // error is at most half a pixel.
-            double px = Math.Round(x + quad.BearingX, MidpointRounding.AwayFromZero);
-            double py = Math.Round(run.Origin.Y - quad.BearingY, MidpointRounding.AwayFromZero);
+            double ox = (i * 2) + 1 < offsets.Length ? offsets[i * 2] : 0;
+            double oy = (i * 2) + 1 < offsets.Length ? offsets[(i * 2) + 1] : 0;
+            double px = Math.Round(x + ox + quad.BearingX, MidpointRounding.AwayFromZero);
+            double py = Math.Round(run.Origin.Y - oy - quad.BearingY, MidpointRounding.AwayFromZero);
+            if (quad.Size.Width > 0 && quad.Size.Height > 0)
+            {
+                minX = Math.Min(minX, px);
+                minY = Math.Min(minY, py);
+                maxX = Math.Max(maxX, px + quad.Size.Width);
+                maxY = Math.Max(maxY, py + quad.Size.Height);
+            }
+
+            x += i < run.Advances.Length ? run.Advances[i] : 0;
+        }
+
+        return double.IsPositiveInfinity(minX)
+            ? Rect.Empty
+            : new Rect(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY));
+    }
+
+    private static void DrawGlyphQuads(IRasterCommandList commands, GlyphAtlas atlas, Typeface typeface, Slot run, ColorRgba tint)
+    {
+        double x = run.Origin.X;
+        float[] offsets = run.GlyphOffsets;
+        for (int i = 0; i < run.Glyphs.Length; i++)
+        {
+            GlyphQuad quad = atlas.GetOrAdd(typeface.FaceId, typeface.Face, run.Glyphs[i], run.EmSize);
+            double ox = (i * 2) + 1 < offsets.Length ? offsets[i * 2] : 0;
+            double oy = (i * 2) + 1 < offsets.Length ? offsets[(i * 2) + 1] : 0;
+            double px = Math.Round(x + ox + quad.BearingX, MidpointRounding.AwayFromZero);
+            double py = Math.Round(run.Origin.Y - oy - quad.BearingY, MidpointRounding.AwayFromZero);
             var p0 = new Point(px, py);
             var p1 = new Point(p0.X + quad.Size.Width, p0.Y);
             var p2 = new Point(p0.X + quad.Size.Width, p0.Y + quad.Size.Height);
@@ -1414,12 +1569,20 @@ public sealed class SlaveGraph : MilCommandVisitor
         commands.PushTransform(Matrix3x2.Translate(visual.Offset.X, visual.Offset.Y));
         commands.PushOpacity(visual.Alpha);
         Rect? clip = ResolveClipRect(visual.Clip);
+        bool hasNonRectClip = !visual.Clip.IsNull && clip is null;
         if (clip is { } clipRect)
         {
             commands.PushClip(clipRect);
         }
 
-        DrawVisualLocalContent(handle, visual);
+        if (hasNonRectClip)
+        {
+            DrawGeometryClippedLocalContent(handle, visual);
+        }
+        else
+        {
+            DrawVisualLocalContent(handle, visual);
+        }
 
         if (clip is not null)
         {
@@ -1435,6 +1598,76 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// Renders a visual's own content and children, applying its effect and opacity mask when
     /// present. Without either, this is the plain subtree walk.
     /// </summary>
+    /// <summary>
+    /// Clips a visual's subtree to a non-rectangular or transformed Clip geometry (EllipseGeometry,
+    /// PathGeometry, GeometryGroup, CombinedGeometry, rotated RectangleGeometry) by rasterizing
+    /// both the local content and the clip geometry offscreen and modulating alpha.
+    /// </summary>
+    private void DrawGeometryClippedLocalContent(ResourceHandle handle, Slot visual)
+    {
+        if (Presenter is null || OffscreenFactory is null || _commands is null)
+        {
+            DrawVisualLocalContent(handle, visual);
+            return;
+        }
+
+        Rect? content = MeasureVisualBounds(handle);
+        if (content is not { } bounds || bounds.IsEmpty)
+        {
+            return;
+        }
+
+        PixelSize size = TargetSize(bounds, 0);
+        if (size.Width <= 0 || size.Height <= 0)
+        {
+            return;
+        }
+
+        ReadOnlyMemory<byte> rendered = RenderLocalContentToTexture(visual, bounds, size, 0);
+        if (rendered.Length == 0)
+        {
+            return;
+        }
+
+        if (!_resources.TryGetValue(visual.Clip.Value, out Slot? clipSlot))
+        {
+            DrawVisualLocalContent(handle, visual);
+            return;
+        }
+
+        byte[] clipMask;
+        using (IVulkanPresenter clipPresenter = OffscreenFactory(size))
+        {
+            IVulkanPresenter? savedPresenter = Presenter;
+            Presenter = clipPresenter;
+            try
+            {
+                clipPresenter.Render(commands =>
+                {
+                    commands.Clear(ColorRgba.Transparent);
+                    commands.PushTransform(Matrix3x2.Translate(-bounds.Left, -bounds.Top));
+                    DrawGeometryContent(
+                        commands,
+                        clipSlot,
+                        new BrushPaint(BrushKind.Solid, ColorRgba.White, ResourceHandle.Null, 1.0),
+                        ResourceHandle.Null,
+                        hasFill: true);
+                    commands.PopTransform();
+                });
+            }
+            finally
+            {
+                Presenter = savedPresenter;
+            }
+
+            clipMask = clipPresenter.ReadbackRgba().ToArray();
+        }
+
+        byte[] clipped = ApplyMaskAlpha(rendered.Span, clipMask, size.Width, size.Height);
+        TextureHandle clippedTexture = UploadCachedTexture(size, clipped);
+        DrawTextureQuad(_commands, clippedTexture, bounds.Left, bounds.Top, size.Width, size.Height);
+    }
+
     private void DrawVisualLocalContent(ResourceHandle handle, Slot visual)
     {
         if (visual.Effect.IsNull && visual.OpacityMask.IsNull)
@@ -1659,8 +1892,38 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// </summary>
     private ReadOnlyMemory<byte> ComputeMaskAlpha(ResourceHandle maskBrush, Rect bounds, PixelSize size)
     {
-        if (maskBrush.IsNull || !_resources.TryGetValue(maskBrush.Value, out Slot? slot) ||
-            slot.Kind is not (SlotKind.SolidColorBrush or SlotKind.LinearGradientBrush or SlotKind.RadialGradientBrush))
+        if (maskBrush.IsNull || !_resources.TryGetValue(maskBrush.Value, out Slot? slot))
+        {
+            return Array.Empty<byte>();
+        }
+
+        if (slot.Kind is SlotKind.ImageBrush or SlotKind.VisualBrush or SlotKind.DrawingBrush)
+        {
+            if (OffscreenFactory is null || !TryResolveBrush(maskBrush, out BrushPaint tilePaint))
+            {
+                return Array.Empty<byte>();
+            }
+
+            using IVulkanPresenter maskPresenter = OffscreenFactory(size);
+            IVulkanPresenter? savedPresenter = Presenter;
+            Presenter = maskPresenter;
+            try
+            {
+                maskPresenter.Render(commands =>
+                {
+                    commands.Clear(ColorRgba.Transparent);
+                    FillRectangle(commands, new Rect(0, 0, size.Width, size.Height), tilePaint);
+                });
+            }
+            finally
+            {
+                Presenter = savedPresenter;
+            }
+
+            return maskPresenter.ReadbackRgba();
+        }
+
+        if (slot.Kind is not (SlotKind.SolidColorBrush or SlotKind.LinearGradientBrush or SlotKind.RadialGradientBrush))
         {
             return Array.Empty<byte>();
         }
@@ -3742,9 +4005,37 @@ public sealed class SlaveGraph : MilCommandVisitor
         if (!transform.IsIdentity)
         {
             origin = transform.Transform(origin);
+            radiusX *= Length(transform, new Point(1, 0));
+            radiusY *= Length(transform, new Point(0, 1));
         }
 
         return (origin, radiusX, radiusY);
+    }
+
+    private Matrix3x2 ResolveBrushTransform(Slot brush, Rect target)
+    {
+        Matrix3x2 result = Matrix3x2.Identity;
+        Matrix3x2 relative = ResolveTransform(brush.RelativeTransform);
+        if (!relative.IsIdentity && target.Width > 0 && target.Height > 0)
+        {
+            // RelativeTransform operates in [0,1]x[0,1] normalized target space:
+            // map target -> [0,1], apply relative, map [0,1] -> target.
+            Matrix3x2 toUnit = Matrix3x2.Multiply(
+                Matrix3x2.Translate(-target.Left, -target.Top),
+                Matrix3x2.Scale(1.0 / target.Width, 1.0 / target.Height));
+            Matrix3x2 fromUnit = Matrix3x2.Multiply(
+                Matrix3x2.Scale(target.Width, target.Height),
+                Matrix3x2.Translate(target.Left, target.Top));
+            result = Matrix3x2.Multiply(toUnit, Matrix3x2.Multiply(relative, fromUnit));
+        }
+
+        Matrix3x2 transform = ResolveTransform(brush.Transform);
+        if (!transform.IsIdentity)
+        {
+            result = result.IsIdentity ? transform : Matrix3x2.Multiply(result, transform);
+        }
+
+        return result;
     }
 
     private static Point ApplyRelativeTransform(Point point, Rect bounds, Matrix3x2 relative)
@@ -3811,74 +4102,88 @@ public sealed class SlaveGraph : MilCommandVisitor
 
         Rect baseTile = ResolveViewport(slot, target);
         ColorRgba tint = WithOpacity(ColorRgba.White, brush.Opacity);
-
-        if (slot.TileMode == TileMode.None)
+        Matrix3x2 brushMatrix = ResolveBrushTransform(slot, target);
+        bool pushBrushTransform = !brushMatrix.IsIdentity;
+        if (pushBrushTransform)
         {
-            if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
+            commands.PushClip(target);
+            commands.PushTransform(brushMatrix);
+        }
+
+        try
+        {
+            if (slot.TileMode == TileMode.None)
             {
-                // A contour (rounded rect, ellipse, path geometry) clips the brush: the
-                // quad alone would paint the sharp target rectangle over the rounded
-                // geometry. Tessellate the contour and carry the quad's affine UV map to
-                // each vertex, so the pixels land exactly where the quad would put them.
-                if (contour.Length >= 3)
+                if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
                 {
-                    DrawImageBrushContoured(commands, contour, texture, p0, uv0, p1, uv1, p3, uv3, tint);
-                    return;
+                    if (contour.Length >= 3)
+                    {
+                        DrawImageBrushContoured(commands, contour, texture, p0, uv0, p1, uv1, p3, uv3, tint);
+                        return;
+                    }
+
+                    commands.DrawTexturedQuad(p0, p1, p2, p3, texture, uv0, uv1, uv2, uv3, tint);
                 }
 
-                commands.DrawTexturedQuad(p0, p1, p2, p3, texture, uv0, uv1, uv2, uv3, tint);
+                return;
             }
 
-            return;
-        }
-
-        // Tiled: emit one quad per tile covering the target, alternating flips per row/column.
-        double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
-        double tileH = baseTile.Height > 0 ? baseTile.Height : target.Height;
-        if (tileW <= 0 || tileH <= 0)
-        {
-            return;
-        }
-
-        int firstCol = (int)Math.Floor(target.Left / tileW);
-        int firstRow = (int)Math.Floor(target.Top / tileH);
-        int lastCol = (int)Math.Ceiling(target.Right / tileW) - 1;
-        int lastRow = (int)Math.Ceiling(target.Bottom / tileH) - 1;
-        for (int row = firstRow; row <= lastRow; row++)
-        {
-            for (int col = firstCol; col <= lastCol; col++)
+            // Tiled: emit one quad per tile covering the target, alternating flips per row/column.
+            double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
+            double tileH = baseTile.Height > 0 ? baseTile.Height : target.Height;
+            if (tileW <= 0 || tileH <= 0)
             {
-                var tile = new Rect(col * tileW, row * tileH, tileW, tileH);
-                Rect clipped = Intersect(target, tile);
-                if (clipped.IsEmpty)
-                {
-                    continue;
-                }
+                return;
+            }
 
-                bool flipX = (slot.TileMode == TileMode.FlipX || slot.TileMode == TileMode.FlipXY) && (col & 1) != 0;
-                bool flipY = (slot.TileMode == TileMode.FlipY || slot.TileMode == TileMode.FlipXY) && (row & 1) != 0;
-                Point uv0 = new(flipX ? 1 : 0, flipY ? 1 : 0);
-                Point uv1 = new(flipX ? 0 : 1, flipY ? 1 : 0);
-                Point uv3 = new(flipX ? 1 : 0, flipY ? 0 : 1);
-                double u0 = (clipped.Left - tile.Left) / tileW;
-                double u1 = (clipped.Right - tile.Left) / tileW;
-                double v0 = (clipped.Top - tile.Top) / tileH;
-                double v1 = (clipped.Bottom - tile.Top) / tileH;
-                double left = Lerp(uv0.X, uv1.X, u0);
-                double right = Lerp(uv0.X, uv1.X, u1);
-                double top = Lerp(uv0.Y, uv3.Y, v0);
-                double bottom = Lerp(uv0.Y, uv3.Y, v1);
-                commands.DrawTexturedQuad(
-                    new Point(clipped.Left, clipped.Top),
-                    new Point(clipped.Right, clipped.Top),
-                    new Point(clipped.Right, clipped.Bottom),
-                    new Point(clipped.Left, clipped.Bottom),
-                    texture,
-                    new Point(left, top),
-                    new Point(right, top),
-                    new Point(right, bottom),
-                    new Point(left, bottom),
-                    tint);
+            int firstCol = (int)Math.Floor(target.Left / tileW);
+            int firstRow = (int)Math.Floor(target.Top / tileH);
+            int lastCol = (int)Math.Ceiling(target.Right / tileW) - 1;
+            int lastRow = (int)Math.Ceiling(target.Bottom / tileH) - 1;
+            for (int row = firstRow; row <= lastRow; row++)
+            {
+                for (int col = firstCol; col <= lastCol; col++)
+                {
+                    var tile = new Rect(col * tileW, row * tileH, tileW, tileH);
+                    Rect clipped = Intersect(target, tile);
+                    if (clipped.IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    bool flipX = (slot.TileMode == TileMode.FlipX || slot.TileMode == TileMode.FlipXY) && (col & 1) != 0;
+                    bool flipY = (slot.TileMode == TileMode.FlipY || slot.TileMode == TileMode.FlipXY) && (row & 1) != 0;
+                    Point uv0 = new(flipX ? 1 : 0, flipY ? 1 : 0);
+                    Point uv1 = new(flipX ? 0 : 1, flipY ? 1 : 0);
+                    Point uv3 = new(flipX ? 1 : 0, flipY ? 0 : 1);
+                    double u0 = (clipped.Left - tile.Left) / tileW;
+                    double u1 = (clipped.Right - tile.Left) / tileW;
+                    double v0 = (clipped.Top - tile.Top) / tileH;
+                    double v1 = (clipped.Bottom - tile.Top) / tileH;
+                    double left = Lerp(uv0.X, uv1.X, u0);
+                    double right = Lerp(uv0.X, uv1.X, u1);
+                    double top = Lerp(uv0.Y, uv3.Y, v0);
+                    double bottom = Lerp(uv0.Y, uv3.Y, v1);
+                    commands.DrawTexturedQuad(
+                        new Point(clipped.Left, clipped.Top),
+                        new Point(clipped.Right, clipped.Top),
+                        new Point(clipped.Right, clipped.Bottom),
+                        new Point(clipped.Left, clipped.Bottom),
+                        texture,
+                        new Point(left, top),
+                        new Point(right, top),
+                        new Point(right, bottom),
+                        new Point(left, bottom),
+                        tint);
+                }
+            }
+        }
+        finally
+        {
+            if (pushBrushTransform)
+            {
+                commands.PopTransform();
+                commands.PopClip();
             }
         }
     }
@@ -4016,16 +4321,25 @@ public sealed class SlaveGraph : MilCommandVisitor
 
         Rect baseTile = ResolveViewport(slot, target);
         ColorRgba tint = WithOpacity(ColorRgba.White, brush.Opacity);
-
-        if (slot.TileMode == TileMode.None)
+        Matrix3x2 brushMatrix = ResolveBrushTransform(slot, target);
+        bool pushBrushTransform = !brushMatrix.IsIdentity;
+        if (pushBrushTransform)
         {
-            if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
-            {
-                commands.DrawTexturedQuad(p0, p1, p2, p3, texture, uv0, uv1, uv2, uv3, tint);
-            }
-
-            return;
+            commands.PushClip(target);
+            commands.PushTransform(brushMatrix);
         }
+
+        try
+        {
+            if (slot.TileMode == TileMode.None)
+            {
+                if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
+                {
+                    commands.DrawTexturedQuad(p0, p1, p2, p3, texture, uv0, uv1, uv2, uv3, tint);
+                }
+
+                return;
+            }
 
         // Tiled: emit one quad per tile covering the target, alternating flips per row/column.
         double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
@@ -4076,6 +4390,15 @@ public sealed class SlaveGraph : MilCommandVisitor
                     new Point(right, bottom),
                     new Point(left, bottom),
                     tint);
+            }
+        }
+        }
+        finally
+        {
+            if (pushBrushTransform)
+            {
+                commands.PopTransform();
+                commands.PopClip();
             }
         }
     }
@@ -4653,6 +4976,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         public float EmSize;
         public ushort[] Glyphs = [];
         public float[] Advances = [];
+        public float[] GlyphOffsets = [];
         public byte[] Blob = [];
         public ResourceHandle[] Dependents = [];
         public GradientStop[] Stops = [];

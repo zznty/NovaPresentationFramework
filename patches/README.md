@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0060-linux-geometry-hittest.patch` — Exact managed fill and stroke hit-testing in Geometry.ContainsInternal via Nova.Geometry2D.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs`, generated against the intermediate state after 0059-linux-rendertargetbitmap.
+
 - `0059-linux-rendertargetbitmap.patch` — Implement RenderTargetBitmap via OffscreenPresenter and remove IID_IMILRenderTargetBitmap QI throw.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs`,

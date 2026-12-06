@@ -163,6 +163,23 @@ public abstract class MilCommandVisitor : IMilCommandVisitor
         _ = transform;
     }
 
+    public virtual void VisitVisualBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle visual,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
+        _ = relativeTransform;
+        VisitVisualBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, visual, transform);
+    }
+
     public virtual void VisitDropShadowEffect(
         ResourceHandle handle,
         double shadowDepth,
@@ -215,6 +232,23 @@ public abstract class MilCommandVisitor : IMilCommandVisitor
         _ = tileMode;
         _ = imageSource;
         _ = transform;
+    }
+
+    public virtual void VisitImageBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle imageSource,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
+        _ = relativeTransform;
+        VisitImageBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, imageSource, transform);
     }
 
     public virtual void VisitTranslateTransform(ResourceHandle handle, double x, double y)
@@ -393,6 +427,19 @@ public abstract class MilCommandVisitor : IMilCommandVisitor
         ReadOnlySpan<ushort> glyphs,
         ReadOnlySpan<float> advances)
     {
+    }
+
+    public virtual void VisitGlyphRunCreate(
+        ResourceHandle handle,
+        FontFaceToken font,
+        Point origin,
+        float emSize,
+        ReadOnlySpan<ushort> glyphs,
+        ReadOnlySpan<float> advances,
+        ReadOnlySpan<float> offsets)
+    {
+        _ = offsets;
+        VisitGlyphRunCreate(handle, font, origin, emSize, glyphs, advances);
     }
 
     public virtual void VisitDrawLine(Point start, Point endPoint, ResourceHandle pen)

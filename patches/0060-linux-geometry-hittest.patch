@@ -1,0 +1,190 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
+index bfe3700..a00d771 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
+@@ -391,9 +391,9 @@
+ 
+             if (!OperatingSystem.IsWindows())
+             {
+-                _ = tolerance;
++                double flatTolerance = tolerance > 0 ? tolerance : Nova.Geometry2D.MilPathFlattener.DefaultTolerance;
+                 _ = type;
+-                return pen == null && Bounds.Contains(hitPoint);
++                return ManagedPathHitTest(pathData, pen, hitPoint, flatTolerance);
+             }
+ 
+             bool contains = false;
+@@ -449,12 +449,11 @@
+         {
+             if (!OperatingSystem.IsWindows())
+             {
+-                // Stroke hit-test still needs milcore. Fill uses a managed winding test.
+                 _ = tolerance;
+                 _ = type;
+                 _ = pTypes;
+                 _ = typeCount;
+-                return pen == null && PolygonFillContains(pPoints, pointCount, hitPoint, Transform);
++                return ManagedPolygonHitTest(pPoints, pointCount, pen, hitPoint, Transform);
+             }
+ 
+             bool contains = false;
+@@ -496,6 +495,159 @@
+             return contains;
+         }
+ 
++        private static bool ManagedPathHitTest(PathGeometryData pathData, Pen pen, Point hitPoint, double tolerance)
++        {
++            if (pathData.SerializedData == null || pathData.SerializedData.Length == 0)
++            {
++                return false;
++            }
++
++            Point localHit = hitPoint;
++            Matrix matrix = new Matrix(
++                pathData.Matrix.S_11, pathData.Matrix.S_12,
++                pathData.Matrix.S_21, pathData.Matrix.S_22,
++                pathData.Matrix.DX, pathData.Matrix.DY);
++            if (!matrix.IsIdentity)
++            {
++                if (!matrix.HasInverse)
++                {
++                    return false;
++                }
++
++                matrix.Invert();
++                localHit = matrix.Transform(hitPoint);
++            }
++
++            IReadOnlyList<Nova.Geometry2D.Contour> contours =
++                Nova.Geometry2D.MilPathFlattener.Flatten(pathData.SerializedData, tolerance);
++            var probe = new Nova.Geometry.Point(localHit.X, localHit.Y);
++
++            if (pen == null)
++            {
++                Nova.Geometry2D.FillRule rule = pathData.FillRule == FillRule.Nonzero
++                    ? Nova.Geometry2D.FillRule.NonZero
++                    : Nova.Geometry2D.FillRule.EvenOdd;
++                Nova.Geometry2D.Contour[] arr = new Nova.Geometry2D.Contour[contours.Count];
++                for (int i = 0; i < contours.Count; i++) arr[i] = contours[i];
++                return Nova.Geometry2D.PathFillContains.ContainsPath(arr, probe, rule);
++            }
++
++            return ManagedStrokeHitTest(contours, pen, probe);
++        }
++
++        private static unsafe bool ManagedPolygonHitTest(Point* points, uint pointCount, Pen pen, Point hitPoint, Transform transform)
++        {
++            if (pointCount < 2)
++            {
++                return false;
++            }
++
++            Point localHit = hitPoint;
++            if (transform != null && !transform.IsIdentity)
++            {
++                Matrix matrix = transform.Value;
++                if (!matrix.HasInverse)
++                {
++                    return false;
++                }
++
++                matrix.Invert();
++                localHit = matrix.Transform(hitPoint);
++            }
++
++            var pts = new Nova.Geometry.Point[pointCount];
++            for (uint i = 0; i < pointCount; i++)
++            {
++                pts[i] = new Nova.Geometry.Point(points[i].X, points[i].Y);
++            }
++
++            var contour = new Nova.Geometry2D.Contour(isClosed: pointCount >= 3, isFilled: pointCount >= 3, pts);
++            var probe = new Nova.Geometry.Point(localHit.X, localHit.Y);
++            if (pen == null)
++            {
++                return pointCount >= 3 && Nova.Geometry2D.PathFillContains.ContainsPath([contour], probe, Nova.Geometry2D.FillRule.EvenOdd);
++            }
++
++            return ManagedStrokeHitTest([contour], pen, probe);
++        }
++
++        private static bool ManagedStrokeHitTest(IReadOnlyList<Nova.Geometry2D.Contour> contours, Pen pen, Nova.Geometry.Point probe)
++        {
++            double thickness = Math.Abs(pen.Thickness);
++            if (thickness <= 0 || pen.Brush == null)
++            {
++                return false;
++            }
++
++            var style = new Nova.Geometry2D.PenStyle(
++                thickness,
++                (Nova.Geometry2D.PenLineJoin)(int)pen.LineJoin,
++                (Nova.Geometry2D.PenLineCap)(int)pen.StartLineCap,
++                (Nova.Geometry2D.PenLineCap)(int)pen.EndLineCap,
++                pen.MiterLimit > 0 ? pen.MiterLimit : 10.0);
++
++            double[] dashes = null;
++            double dashOffset = 0;
++            if (pen.DashStyle != null && pen.DashStyle.Dashes != null && pen.DashStyle.Dashes.Count > 0)
++            {
++                dashes = new double[pen.DashStyle.Dashes.Count];
++                for (int i = 0; i < dashes.Length; i++)
++                {
++                    dashes[i] = pen.DashStyle.Dashes[i];
++                }
++
++                dashOffset = pen.DashStyle.Offset;
++            }
++
++            var dashCap = (Nova.Geometry2D.PenLineCap)(int)pen.DashCap;
++            foreach (Nova.Geometry2D.Contour c in contours)
++            {
++                if (dashes != null && dashes.Length > 0)
++                {
++                    IReadOnlyList<Nova.Geometry2D.Contour> segments = Nova.Geometry2D.Widener.DashContour(
++                        c.ReadOnlySpan, c.IsClosed, thickness, dashes, dashOffset);
++                    for (int i = 0; i < segments.Count; i++)
++                    {
++                        var segPen = new Nova.Geometry2D.PenStyle(
++                            thickness,
++                            style.Join,
++                            (!c.IsClosed && i == 0) ? style.StartCap : dashCap,
++                            (!c.IsClosed && i == segments.Count - 1) ? style.EndCap : dashCap,
++                            style.MiterLimit);
++                        Nova.Geometry2D.Contour widened = Nova.Geometry2D.Widener.WidenOpen(segments[i].ReadOnlySpan, segPen);
++                        if (widened.ReadOnlySpan.Length >= 3 &&
++                            Nova.Geometry2D.PathFillContains.ContainsPath([widened], probe, Nova.Geometry2D.FillRule.EvenOdd))
++                        {
++                            return true;
++                        }
++                    }
++
++                    continue;
++                }
++
++                if (c.IsClosed)
++                {
++                    (Nova.Geometry2D.Contour outer, Nova.Geometry2D.Contour inner) = Nova.Geometry2D.Widener.WidenClosed(c.ReadOnlySpan, style);
++                    Nova.Geometry2D.Contour[] rings = inner != null ? [outer, inner] : [outer];
++                    if (Nova.Geometry2D.PathFillContains.ContainsPath(rings, probe, Nova.Geometry2D.FillRule.EvenOdd))
++                    {
++                        return true;
++                    }
++                }
++                else if (c.ReadOnlySpan.Length >= 2)
++                {
++                    Nova.Geometry2D.Contour widened = Nova.Geometry2D.Widener.WidenOpen(c.ReadOnlySpan, style);
++                    if (widened.ReadOnlySpan.Length >= 3 &&
++                        Nova.Geometry2D.PathFillContains.ContainsPath([widened], probe, Nova.Geometry2D.FillRule.EvenOdd))
++                    {
++                        return true;
++                    }
++                }
++            }
++
++            return false;
++        }
++
+         private static unsafe bool PolygonFillContains(Point* points, uint pointCount, Point hitPoint, Transform transform)
+         {
+             if (pointCount < 3)

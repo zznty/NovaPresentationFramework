@@ -82,6 +82,23 @@ public interface IMilCommandVisitor
         ResourceHandle visual,
         ResourceHandle transform);
 
+    public void VisitVisualBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle visual,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
+        _ = relativeTransform;
+        VisitVisualBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, visual, transform);
+    }
+
     public void VisitDropShadowEffect(
         ResourceHandle handle,
         double shadowDepth,
@@ -107,6 +124,23 @@ public interface IMilCommandVisitor
         TileMode tileMode,
         ResourceHandle imageSource,
         ResourceHandle transform);
+
+    public void VisitImageBrush(
+        ResourceHandle handle,
+        double opacity,
+        Rect viewport,
+        Rect viewbox,
+        BrushMappingMode viewportUnits,
+        BrushMappingMode viewboxUnits,
+        Stretch stretch,
+        TileMode tileMode,
+        ResourceHandle imageSource,
+        ResourceHandle transform,
+        ResourceHandle relativeTransform)
+    {
+        _ = relativeTransform;
+        VisitImageBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, imageSource, transform);
+    }
 
     public void VisitTranslateTransform(ResourceHandle handle, double x, double y);
 
@@ -263,6 +297,19 @@ public interface IMilCommandVisitor
         float emSize,
         ReadOnlySpan<ushort> glyphs,
         ReadOnlySpan<float> advances);
+
+    public void VisitGlyphRunCreate(
+        ResourceHandle handle,
+        FontFaceToken font,
+        Point origin,
+        float emSize,
+        ReadOnlySpan<ushort> glyphs,
+        ReadOnlySpan<float> advances,
+        ReadOnlySpan<float> offsets)
+    {
+        _ = offsets;
+        VisitGlyphRunCreate(handle, font, origin, emSize, glyphs, advances);
+    }
 
     public void VisitDrawLine(Point start, Point endPoint, ResourceHandle pen);
 

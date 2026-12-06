@@ -79,6 +79,7 @@ SERIES=(
     0057-linux-pts-multisection
     0058-linux-imaging-transforms-encoders-writeablebitmap
     0059-linux-rendertargetbitmap
+    0060-linux-geometry-hittest
 
 
 

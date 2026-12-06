@@ -67,4 +67,100 @@ public sealed partial class WindowTextBlockTests
         Assert.Equal(255, brushPx[(((16 * 64) + 16) * 4) + 1]);
         Assert.Equal(255, brushPx[(((48 * 64) + 48) * 4)]);
     }
+
+    [Fact]
+    public void VisualClip_EllipseGeometry_MasksCornersAndKeepsCenter()
+    {
+        var visual = new DrawingVisual
+        {
+            Clip = new EllipseGeometry(new Point(32, 32), 24, 24)
+        };
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.Red, null, new Rect(0, 0, 64, 64));
+        }
+
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(64, 64, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        byte[] px = new byte[64 * 64 * 4];
+        rtb.CopyPixels(px, 64 * 4, 0);
+
+        Assert.Equal(255, px[(((32 * 64) + 32) * 4) + 2]); // center is red
+        Assert.Equal(0, px[(((4 * 64) + 4) * 4) + 3]);     // corner outside ellipse is transparent
+    }
+
+    [Fact]
+    public void VisualOpacityMask_DrawingBrush_MasksAlpha()
+    {
+        // Mask has opaque white on left half (0..32) and transparent on right half (32..64).
+        var maskDrawing = new DrawingGroup();
+        maskDrawing.Children.Add(new GeometryDrawing(Brushes.White, null, new RectangleGeometry(new Rect(0, 0, 32, 64))));
+        maskDrawing.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(32, 0, 32, 64))));
+
+        var visual = new DrawingVisual
+        {
+            OpacityMask = new DrawingBrush(maskDrawing)
+        };
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.Red, null, new Rect(0, 0, 64, 64));
+        }
+
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(64, 64, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        byte[] px = new byte[64 * 64 * 4];
+        rtb.CopyPixels(px, 64 * 4, 0);
+
+        Assert.Equal(255, px[(((32 * 64) + 12) * 4) + 2]); // left half visible red
+        Assert.Equal(0, px[(((32 * 64) + 52) * 4) + 3]);   // right half masked out
+    }
+
+    [Fact]
+    public void BrushTransforms_ImageBrushAndRadialGradientScale_AreApplied()
+    {
+        // 2x2 solid red bitmap painted into 64x64 with ImageBrush translated right by +32px.
+        byte[] red2x2 = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(2, 2, 96, 96, PixelFormats.Bgra32, null, red2x2, 8);
+        var imgBrush = new ImageBrush(bmp)
+        {
+            Transform = new TranslateTransform(32, 0)
+        };
+        byte[] px = RenderToBytes(64, 32, dc => dc.DrawRectangle(imgBrush, null, new Rect(0, 0, 64, 32)));
+        Assert.Equal(0, px[(((16 * 64) + 8) * 4) + 3]);     // left half empty after +32 X shift
+        Assert.Equal(255, px[(((16 * 64) + 48) * 4) + 2]);  // right half red
+
+        // RadialGradientBrush with RadiusX/Y=0.1 scaled 4x via Transform -> covers far beyond 0.1.
+        var radBrush = new RadialGradientBrush(Colors.Red, Colors.Blue)
+        {
+            Center = new Point(0, 0),
+            GradientOrigin = new Point(0, 0),
+            RadiusX = 0.1,
+            RadiusY = 0.1,
+            Transform = new ScaleTransform(4, 4)
+        };
+        byte[] radPx = RenderToBytes(64, 64, dc => dc.DrawRectangle(radBrush, null, new Rect(0, 0, 64, 64)));
+        // At (10, 0): unscaled radius=6.4 would already be pure blue (t>1); 4x scaled radius=25.6 blends red (>100).
+        int probeIdx = 10 * 4;
+        Assert.True(radPx[probeIdx + 2] > 100, $"expected scaled radial gradient to retain red at x=10, got R={radPx[probeIdx + 2]}");
+    }
+
+    [Fact]
+    public void GeometryHitTest_ExactFillAndStrokeContains_WorksOnLinux()
+    {
+        var circle = new EllipseGeometry(new Point(50, 50), 30, 30);
+        Assert.True(circle.FillContains(new Point(50, 50)));
+        // Corner (22, 22) is inside circle's bounding box [20..80] but OUTSIDE the circle!
+        Assert.False(circle.FillContains(new Point(22, 22)));
+
+        // StrokeContains: on the circumference (80, 50) -> true; at center (50, 50) -> false.
+        var pen = new Pen(Brushes.Black, 6);
+        Assert.True(circle.StrokeContains(pen, new Point(80, 50)));
+        Assert.False(circle.StrokeContains(pen, new Point(50, 50)));
+        Assert.False(circle.StrokeContains(pen, new Point(95, 50)));
+
+        // LineGeometry stroke hit-test.
+        var line = new LineGeometry(new Point(10, 10), new Point(90, 10));
+        Assert.True(line.StrokeContains(pen, new Point(50, 11)));
+        Assert.False(line.StrokeContains(pen, new Point(50, 25)));
+    }
 }

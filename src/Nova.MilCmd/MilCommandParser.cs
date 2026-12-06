@@ -560,7 +560,7 @@ public static class MilCommandParser
                         SkipBytes(buffer, ref offset, 2 * sizeof(double)); // CacheInvalidationThresholdMinimum/Maximum
                         SkipBytes(buffer, ref offset, sizeof(uint)); // hOpacityAnimations
                         ResourceHandle transform = ReadHandle(buffer, ref offset);
-                        SkipBytes(buffer, ref offset, sizeof(uint)); // hRelativeTransform
+                        ResourceHandle relativeTransform = ReadHandle(buffer, ref offset);
                         var viewportUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
                         var viewboxUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
                         SkipBytes(buffer, ref offset, 2 * sizeof(uint)); // hViewportAnimations, hViewboxAnimations
@@ -569,7 +569,7 @@ public static class MilCommandParser
                         SkipBytes(buffer, ref offset, 2 * sizeof(uint)); // AlignmentX, AlignmentY
                         SkipBytes(buffer, ref offset, sizeof(uint)); // CachingHint
                         ResourceHandle visual = ReadHandle(buffer, ref offset);
-                        visitor.VisitVisualBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, visual, transform);
+                        visitor.VisitVisualBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, visual, transform, relativeTransform);
                         break;
                     }
 
@@ -583,7 +583,7 @@ public static class MilCommandParser
                         SkipBytes(buffer, ref offset, 2 * sizeof(double)); // CacheInvalidationThresholdMinimum/Maximum
                         SkipBytes(buffer, ref offset, sizeof(uint)); // hOpacityAnimations
                         ResourceHandle transform = ReadHandle(buffer, ref offset);
-                        SkipBytes(buffer, ref offset, sizeof(uint)); // hRelativeTransform
+                        ResourceHandle relativeTransform = ReadHandle(buffer, ref offset);
                         var viewportUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
                         var viewboxUnits = (BrushMappingMode)ReadUInt32(buffer, ref offset);
                         SkipBytes(buffer, ref offset, 2 * sizeof(uint)); // hViewportAnimations, hViewboxAnimations
@@ -592,7 +592,7 @@ public static class MilCommandParser
                         SkipBytes(buffer, ref offset, 2 * sizeof(uint)); // AlignmentX, AlignmentY
                         SkipBytes(buffer, ref offset, sizeof(uint)); // CachingHint
                         ResourceHandle imageSource = ReadHandle(buffer, ref offset);
-                        visitor.VisitImageBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, imageSource, transform);
+                        visitor.VisitImageBrush(handle, opacity, viewport, viewbox, viewportUnits, viewboxUnits, stretch, tileMode, imageSource, transform, relativeTransform);
                         break;
                     }
 
@@ -1108,13 +1108,12 @@ public static class MilCommandParser
         ReadOnlySpan<ushort> glyphs = MemoryMarshal.Cast<byte, ushort>(ReadBytes(buffer, ref offset, glyphCount * sizeof(ushort)));
         ReadOnlySpan<float> advances = MemoryMarshal.Cast<byte, float>(ReadBytes(buffer, ref offset, glyphCount * sizeof(float)));
 
-        if ((flags & GlyphRunFlagHasOffsets) != 0)
-        {
-            SkipBytes(buffer, ref offset, glyphCount * 2 * sizeof(float));
-        }
+        ReadOnlySpan<float> offsets = (flags & GlyphRunFlagHasOffsets) != 0
+            ? MemoryMarshal.Cast<byte, float>(ReadBytes(buffer, ref offset, glyphCount * 2 * sizeof(float)))
+            : ReadOnlySpan<float>.Empty;
 
         var origin = new Point(originX, originY);
-        visitor.VisitGlyphRunCreate(handle, new FontFaceToken(fontPointer), origin, emSize, glyphs, advances);
+        visitor.VisitGlyphRunCreate(handle, new FontFaceToken(fontPointer), origin, emSize, glyphs, advances, offsets);
     }
 
     /// <summary>
