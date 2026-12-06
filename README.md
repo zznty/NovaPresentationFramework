@@ -5,7 +5,7 @@ replacement for the MIL/DUCE rendering channel, an SDL3 `PresentationSource`, an
 Vulkan raster backend. No Wine, no WpfGfx, no Windows.
 
 > [!WARNING]
-> **Experimental and not production ready.** This project is completely an AI-slop codebase. Please do not rely on it being correct nor secure for a production grade deployment.
+> **Experimental and not production ready.** Please do not rely on it being correct nor secure for a production grade deployment.
 
 ---
 
