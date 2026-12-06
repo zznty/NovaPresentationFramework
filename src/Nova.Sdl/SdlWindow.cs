@@ -242,9 +242,15 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
     /// SDL3 applies the active cursor to the window under the mouse, so popups share the
     /// same cursor as the window they hover.
     /// </summary>
+    public SystemCursorKind? CurrentCursor { get; private set; } = SystemCursorKind.Default;
+
+    public bool IsCursorHidden { get; private set; }
+
     public void SetCursor(SystemCursorKind? kind)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        CurrentCursor = kind;
+        IsCursorHidden = kind is null;
 
         if (kind is null)
         {

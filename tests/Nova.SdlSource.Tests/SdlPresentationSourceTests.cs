@@ -1010,6 +1010,26 @@ public sealed partial class SdlPresentationSourceTests
         }
     }
 
+    [Fact]
+    public void SetCursor_CustomStreamCursor_FallsBackToDefaultInsteadOfHidingPointer()
+    {
+        var parameters = new HwndSourceParameters("cursor-test", Size, Size);
+        using var source = new SdlPresentationSource(parameters);
+
+        using var custom = new Cursor(new System.IO.MemoryStream([0, 0, 2, 0]));
+        Assert.True(source.SetCursor(custom));
+        Assert.False(source.Frame.Window!.IsCursorHidden);
+        Assert.Equal(SystemCursorKind.Default, source.Frame.Window!.CurrentCursor);
+
+        Assert.True(source.SetCursor(Cursors.No));
+        Assert.False(source.Frame.Window!.IsCursorHidden);
+        Assert.Equal(SystemCursorKind.NotAllowed, source.Frame.Window!.CurrentCursor);
+
+        Assert.True(source.SetCursor(Cursors.None));
+        Assert.True(source.Frame.Window!.IsCursorHidden);
+        Assert.Null(source.Frame.Window!.CurrentCursor);
+    }
+
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Value);

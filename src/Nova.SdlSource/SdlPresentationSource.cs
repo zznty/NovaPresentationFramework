@@ -1447,22 +1447,34 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         window.SetHitTest(resolver is null ? null : p => (Nova.Sdl.HitTestRegion)resolver(new System.Windows.Point(p.X, p.Y)));
     }
 
-    bool IMouseInputProvider.SetCursor(Cursor cursor)
+    public bool SetCursor(Cursor cursor)
     {
+        ArgumentNullException.ThrowIfNull(cursor);
         if (Frame.Window is { } window)
         {
-            window.SetCursor(ToSystemCursor(cursor.CursorType));
+            window.SetCursor(ToSystemCursor(cursor));
         }
 
         return true;
     }
 
-    private static SystemCursorKind? ToSystemCursor(CursorType cursorType)
+    bool IMouseInputProvider.SetCursor(Cursor cursor)
     {
-        return cursorType switch
+        return SetCursor(cursor);
+    }
+
+    private static SystemCursorKind? ToSystemCursor(Cursor cursor)
+    {
+        // Custom cursors loaded from a .cur/.ani file or stream leave CursorType == None on
+        // Linux (patch 0028); only the stock Cursors.None sentinel should hide the pointer.
+        if (cursor.CursorType == CursorType.None)
         {
-            CursorType.None => null,
-            CursorType.No => null,
+            return ReferenceEquals(cursor, Cursors.None) ? null : SystemCursorKind.Default;
+        }
+
+        return cursor.CursorType switch
+        {
+            CursorType.No => SystemCursorKind.NotAllowed,
             CursorType.Arrow => SystemCursorKind.Default,
             CursorType.AppStarting => SystemCursorKind.Progress,
             CursorType.Cross => SystemCursorKind.Crosshair,
