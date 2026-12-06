@@ -858,6 +858,158 @@ public sealed partial class SdlPresentationSourceTests
         Assert.False(HasSdlFlag(source.Frame.Window.Handle, 0x0000_0000_4000_0000)); // SDL_WINDOW_TRANSPARENT
     }
 
+    [Theory]
+    [InlineData('.', Key.OemPeriod)]
+    [InlineData('\'', Key.OemQuotes)]
+    [InlineData('-', Key.OemMinus)]
+    [InlineData(',', Key.OemComma)]
+    [InlineData('/', Key.OemQuestion)]
+    [InlineData('`', Key.OemTilde)]
+    [InlineData('[', Key.OemOpenBrackets)]
+    [InlineData('\\', Key.OemPipe)]
+    [InlineData(']', Key.OemCloseBrackets)]
+    [InlineData(';', Key.OemSemicolon)]
+    [InlineData('=', Key.OemPlus)]
+    [InlineData(127, Key.Delete)]
+    [InlineData('a', Key.A)]
+    [InlineData('0', Key.D0)]
+    [InlineData(27, Key.Escape)]
+    [InlineData(0x40000062, Key.NumPad0)]
+    [InlineData(0x40000059, Key.NumPad1)]
+    [InlineData(0x40000058, Key.Return)]
+    [InlineData(0x40000039, Key.Capital)]
+    [InlineData(0x40000046, Key.Snapshot)]
+    [InlineData(0x40000048, Key.Pause)]
+    [InlineData(0x40000053, Key.NumLock)]
+    [InlineData(0x40000047, Key.Scroll)]
+    [InlineData(0x400000E3, Key.LWin)]
+    [InlineData(0x400000E7, Key.RWin)]
+    public void Dispatch_KeyDown_MapsSdlKeycodeWithoutAsciiVkCollisions(int sdlKeycode, Key expectedKey)
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement { Focusable = true };
+        source.RootVisual = root;
+        _ = Keyboard.Focus(root);
+
+        Key? observed = null;
+        void OnPostProcess(object? sender, ProcessInputEventArgs e)
+        {
+            if (e.StagingItem.Input is KeyEventArgs keyArgs && keyArgs.RoutedEvent == Keyboard.PreviewKeyDownEvent)
+            {
+                observed = keyArgs.Key;
+            }
+        }
+
+        InputManager.Current.PostProcessInput += OnPostProcess;
+        try
+        {
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.KeyDown,
+                WindowHandle.Invalid,
+                Nova.Geometry.Point.Origin,
+                Nova.Geometry.Vector.Zero,
+                Sdl.MouseButton.None,
+                (uint)sdlKeycode,
+                null));
+        }
+        finally
+        {
+            InputManager.Current.PostProcessInput -= OnPostProcess;
+        }
+
+        Assert.Equal(expectedKey, observed);
+    }
+
+    [Fact]
+    public void Dispatch_KeyDown_UnknownSdlKeycode_RaisesNoBogusKeyEvent()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement { Focusable = true };
+        source.RootVisual = root;
+        _ = Keyboard.Focus(root);
+
+        Key? observed = null;
+        void OnPostProcess(object? sender, ProcessInputEventArgs e)
+        {
+            if (e.StagingItem.Input is KeyEventArgs keyArgs && keyArgs.RoutedEvent == Keyboard.PreviewKeyDownEvent)
+            {
+                observed = keyArgs.Key;
+            }
+        }
+
+        InputManager.Current.PostProcessInput += OnPostProcess;
+        try
+        {
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.KeyDown,
+                WindowHandle.Invalid,
+                Nova.Geometry.Point.Origin,
+                Nova.Geometry.Vector.Zero,
+                Sdl.MouseButton.None,
+                0x400000FF,
+                null));
+        }
+        finally
+        {
+            InputManager.Current.PostProcessInput -= OnPostProcess;
+        }
+
+        Assert.Null(observed);
+    }
+
+    [Fact]
+    public void IntraAppDrag_EscapeKeycode_CancelsDragLoop()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement();
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        // Queue a move (so the drag is active) followed by SDLK_ESCAPE (27).
+        // Previously SdlScanCodeEscape=41 was checked against raw.Key (keycode 27),
+        // so Escape never cancelled the drag.
+        _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.MouseMoved,
+                WindowHandle.Invalid,
+                new Nova.Geometry.Point(10, 10),
+                Nova.Geometry.Vector.Zero,
+                Sdl.MouseButton.Left,
+                0,
+                null));
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.KeyDown,
+                WindowHandle.Invalid,
+                Nova.Geometry.Point.Origin,
+                Nova.Geometry.Vector.Zero,
+                Sdl.MouseButton.None,
+                27, // SDLK_ESCAPE
+                null));
+        });
+
+        DragDropEffects result = DragDrop.DoDragDrop(root, "payload", DragDropEffects.Copy);
+        Assert.Equal(DragDropEffects.None, result);
+    }
+
+    private sealed class TestDropElement : UIElement
+    {
+        protected override System.Windows.Size MeasureCore(System.Windows.Size availableSize)
+        {
+            return availableSize;
+        }
+    }
+
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Value);

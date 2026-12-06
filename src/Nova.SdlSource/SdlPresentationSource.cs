@@ -41,7 +41,7 @@ public enum ChromeHitTestRegion
 public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMouseInputProvider, IKeyboardInputProvider
 {
     private const int WM_ACTIVATEAPP = 0x001C;
-    private const int SdlScanCodeEscape = 41;
+    private const int SdlKeyEscape = 27;
 
     private SizeToContent StoredSizeToContent { get; set; } = SizeToContent.Manual;
 
@@ -1016,7 +1016,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                     IntPtr.Zero));
                 break;
             case SdlEventKind.KeyDown:
-                if (_intraAppDrag is { } escapeDrag && ev.KeyScanCode == SdlScanCodeEscape)
+                if (_intraAppDrag is { } escapeDrag && ev.KeyScanCode == SdlKeyEscape)
                 {
                     escapeDrag.Cancel();
                     break;
@@ -1285,37 +1285,69 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     }
 
     /// <summary>
-    /// Maps an SDL3 keycode (SDLK_*) to the WPF <see cref="Key"/> value the keyboard
-    /// report carries (the Win32 virtual-key numbering WPF's gestures and editing
-    /// commands match against). Letters, digits and the ASCII-range keys differ or
-    /// collide between the two vocabularies, so only exact-equality values pass through.
+    /// Maps an SDL3 keycode (SDLK_*) to the Win32 virtual-key code WPF's
+    /// <see cref="KeyInterop.KeyFromVirtualKey"/> expects. ASCII punctuation and unmapped
+    /// SDL keycodes must never pass through verbatim: e.g. '.' (46) collides with
+    /// VK_DELETE, '\'' (39) with VK_RIGHT, '-' (45) with VK_INSERT, and '[' (91) with VK_LWIN.
     /// </summary>
-    private static int MapSdlKeyToWpfKey(int sdlKey)
+    internal static int MapSdlKeyToWpfKey(int sdlKey)
     {
         return sdlKey switch
         {
-            // SDLK_a..SDLK_z (97-122) -> Key.A..Key.Z (65-90).
+            // Direct ASCII == Win32 VK matches: Back(8), Tab(9), Return(13), Escape(27), Space(32), '0'..'9'(48..57), 'A'..'Z'(65..90).
+            8 or 9 or 13 or 27 or 32 => sdlKey,
+            >= '0' and <= '9' => sdlKey,
+            >= 'A' and <= 'Z' => sdlKey,
+            // SDLK_a..SDLK_z (97-122) -> VK_A..VK_Z (65-90).
             >= 'a' and <= 'z' => sdlKey - 32,
-            0x40000050 => 37, // SDLK_LEFT -> Left
-            0x40000052 => 38, // SDLK_UP -> Up
-            0x4000004F => 39, // SDLK_RIGHT -> Right
-            0x40000051 => 40, // SDLK_DOWN -> Down
-            127 => 46, // SDLK_DELETE -> Delete
-            0x4000004A => 36, // SDLK_HOME -> Home
-            0x4000004D => 35, // SDLK_END -> End
-            0x4000004B => 33, // SDLK_PAGEUP -> PageUp
-            0x4000004E => 34, // SDLK_PAGEDOWN -> PageDown
-            0x40000049 => 45, // SDLK_INSERT -> Insert
-            0x400000E0 => 162, // SDLK_LCTRL -> LeftCtrl
-            0x400000E4 => 163, // SDLK_RCTRL -> RightCtrl
-            0x400000E1 => 160, // SDLK_LSHIFT -> LeftShift
-            0x400000E5 => 161, // SDLK_RSHIFT -> RightShift
-            0x400000E2 => 164, // SDLK_LALT -> LeftAlt
-            0x400000E6 => 165, // SDLK_RALT -> RightAlt
-            0x400000E3 => 91, // SDLK_LGUI -> LWin
-            0x400000E7 => 92, // SDLK_RGUI -> RWin
-            >= 0x4000003A and <= 0x40000045 => sdlKey - 0x4000003A + 112, // F1-F12
-            _ => sdlKey,
+            // ASCII punctuation -> Win32 VK_OEM_* (US layout standard mapping).
+            ';' or ':' => 0xBA, // VK_OEM_1 (OemSemicolon)
+            '=' or '+' => 0xBB, // VK_OEM_PLUS (OemPlus)
+            ',' or '<' => 0xBC, // VK_OEM_COMMA (OemComma)
+            '-' or '_' => 0xBD, // VK_OEM_MINUS (OemMinus)
+            '.' or '>' => 0xBE, // VK_OEM_PERIOD (OemPeriod)
+            '/' or '?' => 0xBF, // VK_OEM_2 (OemQuestion)
+            '`' or '~' => 0xC0, // VK_OEM_3 (OemTilde)
+            '[' or '{' => 0xDB, // VK_OEM_4 (OemOpenBrackets)
+            '\\' or '|' => 0xDC, // VK_OEM_5 (OemPipe)
+            ']' or '}' => 0xDD, // VK_OEM_6 (OemCloseBrackets)
+            '\'' or '"' => 0xDE, // VK_OEM_7 (OemQuotes)
+            127 => 0x2E, // SDLK_DELETE -> VK_DELETE
+            // Navigation / editing / lock / special keys (SDLK_SCANCODE_MASK = 0x40000000).
+            0x40000039 => 0x14, // SDLK_CAPSLOCK -> VK_CAPITAL
+            >= 0x4000003A and <= 0x40000045 => sdlKey - 0x4000003A + 0x70, // F1-F12 -> VK_F1..VK_F12
+            0x40000046 => 0x2C, // SDLK_PRINTSCREEN -> VK_SNAPSHOT
+            0x40000047 => 0x91, // SDLK_SCROLLLOCK -> VK_SCROLL
+            0x40000048 => 0x13, // SDLK_PAUSE -> VK_PAUSE
+            0x40000049 => 0x2D, // SDLK_INSERT -> VK_INSERT
+            0x4000004A => 0x24, // SDLK_HOME -> VK_HOME
+            0x4000004B => 0x21, // SDLK_PAGEUP -> VK_PRIOR
+            0x4000004D => 0x23, // SDLK_END -> VK_END
+            0x4000004E => 0x22, // SDLK_PAGEDOWN -> VK_NEXT
+            0x4000004F => 0x27, // SDLK_RIGHT -> VK_RIGHT
+            0x40000050 => 0x25, // SDLK_LEFT -> VK_LEFT
+            0x40000051 => 0x28, // SDLK_DOWN -> VK_DOWN
+            0x40000052 => 0x26, // SDLK_UP -> VK_UP
+            0x40000053 => 0x90, // SDLK_NUMLOCKCLEAR -> VK_NUMLOCK
+            0x40000054 => 0x6F, // SDLK_KP_DIVIDE -> VK_DIVIDE
+            0x40000055 => 0x6A, // SDLK_KP_MULTIPLY -> VK_MULTIPLY
+            0x40000056 => 0x6D, // SDLK_KP_MINUS -> VK_SUBTRACT
+            0x40000057 => 0x6B, // SDLK_KP_PLUS -> VK_ADD
+            0x40000058 => 0x0D, // SDLK_KP_ENTER -> VK_RETURN
+            >= 0x40000059 and <= 0x40000061 => sdlKey - 0x40000059 + 0x61, // SDLK_KP_1..9 -> VK_NUMPAD1..9
+            0x40000062 => 0x60, // SDLK_KP_0 -> VK_NUMPAD0
+            0x40000063 => 0x6E, // SDLK_KP_PERIOD -> VK_DECIMAL
+            0x40000065 => 0x5D, // SDLK_APPLICATION -> VK_APPS
+            >= 0x40000068 and <= 0x40000073 => sdlKey - 0x40000068 + 0x7C, // F13-F24 -> VK_F13..VK_F24
+            0x400000E0 => 0xA2, // SDLK_LCTRL -> VK_LCONTROL
+            0x400000E1 => 0xA0, // SDLK_LSHIFT -> VK_LSHIFT
+            0x400000E2 => 0xA4, // SDLK_LALT -> VK_LMENU
+            0x400000E3 => 0x5B, // SDLK_LGUI -> VK_LWIN
+            0x400000E4 => 0xA3, // SDLK_RCTRL -> VK_RCONTROL
+            0x400000E5 => 0xA1, // SDLK_RSHIFT -> VK_RSHIFT
+            0x400000E6 => 0xA5, // SDLK_RALT -> VK_RMENU
+            0x400000E7 => 0x5C, // SDLK_RGUI -> VK_RWIN
+            _ => 0, // Never pass unknown SDL keycodes through into Win32 VK space.
         };
     }
 
