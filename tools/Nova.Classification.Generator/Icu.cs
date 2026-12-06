@@ -71,6 +71,22 @@ internal static partial class Icu
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static partial byte UIsPunct(int c);
 
+    [LibraryImport(NativeLibrary, EntryPoint = "u_isalpha_78")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial byte UIsAlpha(int c);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "u_isxdigit_78")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial byte UIsXDigit(int c);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "u_isdefined_78")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial byte UIsDefined(int c);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "u_iscntrl_78")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial byte UIsCntrl(int c);
+
     [LibraryImport(NativeLibrary, EntryPoint = "u_getIntPropertyValue_78")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static partial int UGetIntPropertyValue(int c, int property);

@@ -14,10 +14,15 @@ public sealed class BakedTablesTests
     private const ushort C1Digit = 0x0004;
     private const ushort C1Space = 0x0008;
     private const ushort C1Punct = 0x0010;
+    private const ushort C1Cntrl = 0x0020;
     private const ushort C1Blank = 0x0040;
+    private const ushort C1XDigit = 0x0080;
+    private const ushort C1Alpha = 0x0100;
+    private const ushort C1Defined = 0x0200;
 
     private const ushort C3NonSpacing = 0x0001;
     private const ushort C3Diacritic = 0x0002;
+    private const ushort C3VowelMark = 0x0004;
     private const ushort C3Katakana = 0x0010;
     private const ushort C3Hiragana = 0x0020;
     private const ushort C3Halfwidth = 0x0040;
@@ -26,7 +31,8 @@ public sealed class BakedTablesTests
     private const ushort C3Kashida = 0x0200;
 
     private const uint CtCtype1 = 1;
-    private const uint CtCtype3 = 3;
+    private const uint CtCtype2 = 2;
+    private const uint CtCtype3 = 4;
 
     [Fact]
     public void Resources_AreEmbeddedUnderTheContractNames()
@@ -80,12 +86,14 @@ public sealed class BakedTablesTests
     }
 
     [Theory]
-    [InlineData('A', C1Upper)]
-    [InlineData('a', C1Lower)]
-    [InlineData('7', C1Digit)]
-    [InlineData(' ', C1Space | C1Blank)]
-    [InlineData('\t', C1Space | C1Blank)]
-    [InlineData(',', C1Punct)]
+    [InlineData('A', C1Upper | C1Alpha | C1XDigit | C1Defined)]
+    [InlineData('Z', C1Upper | C1Alpha | C1Defined)]
+    [InlineData('a', C1Lower | C1Alpha | C1XDigit | C1Defined)]
+    [InlineData('z', C1Lower | C1Alpha | C1Defined)]
+    [InlineData('7', C1Digit | C1XDigit | C1Defined)]
+    [InlineData(' ', C1Space | C1Blank | C1Defined)]
+    [InlineData('\t', C1Space | C1Blank | C1Cntrl | C1Defined)]
+    [InlineData(',', C1Punct | C1Defined)]
     public void Ctype1_ClassifiesAscii(char value, ushort expected)
     {
         Assert.Equal(expected, Classify(CtCtype1, value));
@@ -98,8 +106,16 @@ public sealed class BakedTablesTests
     [Fact]
     public void Ctype1_SymbolsAreNotPunctuation()
     {
-        Assert.Equal(0, Classify(CtCtype1, '$'));
-        Assert.Equal(C1Punct, Classify(CtCtype1, '!'));
+        Assert.Equal(0, Classify(CtCtype1, '$') & C1Punct);
+        Assert.NotEqual(0, Classify(CtCtype1, '$') & C1Defined);
+        Assert.Equal(C1Punct, Classify(CtCtype1, '!') & C1Punct);
+    }
+
+    [Fact]
+    public void GetStringType_UnsupportedInfoType_Throws()
+    {
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => Classify(CtCtype2, 'A'));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => Classify(3, 'A'));
     }
 
     [Theory]
@@ -107,6 +123,8 @@ public sealed class BakedTablesTests
     [InlineData('ア', C3Katakana | C3Fullwidth)]
     [InlineData('漢', C3Ideograph | C3Fullwidth)]
     [InlineData('\u0301', C3NonSpacing | C3Diacritic)]
+    [InlineData('\u064E', C3NonSpacing | C3Diacritic)] // Arabic fatha (Mn + Diacritic outside 0300-036F)
+    [InlineData('\u093E', C3VowelMark)] // Devanagari vowel sign AA (Mc)
     [InlineData('\u0640', C3Kashida)]
     public void Ctype3_ClassifiesNonLatin(char value, ushort expected)
     {
@@ -114,12 +132,13 @@ public sealed class BakedTablesTests
     }
 
     /// <summary>
-    /// Halfwidth katakana carries C3_HALFWIDTH | C3_KATAKANA, and fullwidth forms C3_FULLWIDTH.
+    /// Halfwidth katakana and halfwidth Hangul carry C3_HALFWIDTH, and fullwidth forms C3_FULLWIDTH.
     /// </summary>
     [Fact]
     public void Ctype3_HalfwidthAndFullwidthForms()
     {
         Assert.Equal(C3Halfwidth | C3Katakana, Classify(CtCtype3, '\uFF66'));
+        Assert.Equal(C3Halfwidth, Classify(CtCtype3, '\uFFA1')); // Halfwidth Hangul letter Kiyeok
         Assert.Equal(C3Fullwidth, Classify(CtCtype3, '\uFF0F'));
     }
 

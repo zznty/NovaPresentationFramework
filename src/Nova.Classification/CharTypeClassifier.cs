@@ -19,17 +19,27 @@ namespace Nova.Classification;
 public static class CharTypeClassifier
 {
     private const uint CtCtype1 = 1;
+    private const uint CtCtype3 = 4;
 
     private static readonly Lazy<CharTypeTables> Baked = new(Load, isThreadSafe: true);
 
     /// <summary>
     /// Classifies each UTF-16 code unit of <paramref name="source"/> into
     /// <paramref name="types"/> (same length) using <paramref name="infoType"/>'s bit
-    /// vocabulary (CT_CTYPE1 or CT_CTYPE3).
+    /// vocabulary (<c>CT_CTYPE1</c> = 1 or <c>CT_CTYPE3</c> = 4).
     /// </summary>
     public static void GetStringType(uint infoType, ReadOnlySpan<char> source, Span<ushort> types)
     {
-        ushort[] table = infoType == CtCtype1 ? Baked.Value.Ctype1 : Baked.Value.Ctype3;
+        ushort[] table = infoType switch
+        {
+            CtCtype1 => Baked.Value.Ctype1,
+            CtCtype3 => Baked.Value.Ctype3,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(infoType),
+                infoType,
+                "Only CT_CTYPE1 (1) and CT_CTYPE3 (4) are supported.")
+        };
+
         for (int i = 0; i < source.Length; i++)
         {
             types[i] = table[source[i]];
