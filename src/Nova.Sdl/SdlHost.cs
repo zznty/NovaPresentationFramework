@@ -470,9 +470,13 @@ public sealed class SdlHost : IDisposable
         var type = (EventType)raw.Type;
         if (type is >= EventType.WindowFirst and <= EventType.WindowLast
             && _windowsById.TryGetValue(raw.Window.WindowID, out SdlWindow? window)
-            && type is EventType.WindowResized or EventType.WindowPixelSizeChanged or EventType.WindowDisplayScaleChanged)
+            && type is EventType.WindowResized or EventType.WindowPixelSizeChanged or EventType.WindowDisplayScaleChanged or EventType.WindowMoved)
         {
             window.RefreshMetrics();
+            if (type == EventType.WindowMoved)
+            {
+                window.SetObservedPosition(new Point(raw.Window.Data1, raw.Window.Data2));
+            }
         }
 
         SdlEvent? mapped = MapEvent(raw);

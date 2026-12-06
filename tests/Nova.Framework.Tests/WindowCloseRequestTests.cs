@@ -38,7 +38,9 @@ public sealed partial class WindowTextBlockTests
             var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
 
             var closingRan = false;
+            var closedRan = false;
             window.Closing += (_, _) => closingRan = true;
+            window.Closed += (_, _) => closedRan = true;
 
             PushCloseRequest(source);
             while (source.TryPump(out SdlEvent ev))
@@ -47,6 +49,7 @@ public sealed partial class WindowTextBlockTests
             }
 
             Assert.True(closingRan);
+            Assert.True(closedRan);
             Assert.True(source.IsDisposed);
             Assert.Equal(0, CountBindings());
             Assert.Equal(0, CountChannelMappings());
@@ -54,6 +57,74 @@ public sealed partial class WindowTextBlockTests
         finally
         {
             // No-op when the close request already closed the window.
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void Window_CloseAndQuit_RaiseClosedEventOnce()
+    {
+        var window = new Window
+        {
+            Width = 200,
+            Height = 100,
+            Content = new TextBlock { Text = "quit me" },
+        };
+        window.Show();
+        int closedCount = 0;
+        window.Closed += (_, _) => closedCount++;
+
+        var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+        var quit = new Silk.NET.SDL.Event
+        {
+            Quit = new Silk.NET.SDL.QuitEvent
+            {
+                Type = Silk.NET.SDL.EventType.Quit,
+                Timestamp = 0,
+            },
+        };
+        Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref quit)));
+
+        while (source.TryPump(out SdlEvent ev))
+        {
+            source.Dispatch(ev);
+        }
+
+        Assert.Equal(1, closedCount);
+        Assert.True(source.IsDisposed);
+    }
+
+    [Fact]
+    public void Window_WindowMoved_UpdatesLocationAndRaisesLocationChanged()
+    {
+        var window = new Window
+        {
+            Width = 200,
+            Height = 100,
+            Content = new TextBlock { Text = "move me" },
+        };
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+            bool locationChanged = false;
+            window.LocationChanged += (_, _) => locationChanged = true;
+
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.WindowMoved,
+                new WindowHandle(source.Handle),
+                new Nova.Geometry.Point(140, 220),
+                Nova.Geometry.Vector.Zero,
+                Nova.Sdl.MouseButton.None,
+                0,
+                null));
+
+            Assert.True(locationChanged);
+            Assert.Equal(140, window.Left, 1);
+            Assert.Equal(220, window.Top, 1);
+        }
+        finally
+        {
             window.Close();
         }
     }

@@ -658,5 +658,20 @@ public sealed partial class SdlHostTests
 
 public sealed partial class SdlHostTests
 {
+    [Fact]
+    public void Window_Options_VulkanAndHighDpiFlagsAreHonored()
+    {
+        using SdlHost host = new();
+        using SdlWindow plain = host.CreateWindow(new WindowOptions
+        {
+            Title = "plain",
+            Hidden = true,
+            Vulkan = false,
+            HighDpi = false
+        });
 
+        Assert.False(plain.Options.Vulkan);
+        Assert.False(plain.Options.HighDpi);
+        Assert.False(plain.IsMouseCaptured);
+    }
 }

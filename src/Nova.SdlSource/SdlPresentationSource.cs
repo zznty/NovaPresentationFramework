@@ -294,10 +294,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     public IntPtr DispatchMessageHook(int message, IntPtr wParam, IntPtr lParam)
     {
         IntPtr result = IntPtr.Zero;
-        for (int i = _hooks.Count - 1; i >= 0; i--)
+        HwndSourceHook[] snapshot = [.. _hooks];
+        for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             bool handled = false;
-            IntPtr hookResult = _hooks[i](Handle, message, wParam, lParam, ref handled);
+            IntPtr hookResult = snapshot[i](Handle, message, wParam, lParam, ref handled);
             if (hookResult != IntPtr.Zero)
             {
                 result = hookResult;
@@ -891,6 +892,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             0,
             IntPtr.Zero));
 
+        // Synthesize WM_DESTROY so hooked WPF windows run WmDestroy -> InternalDispose ->
+        // OnClosed(EventArgs.Empty). Dispatched after DisposedFlag=true to reject re-entrant
+        // AddHook/CaptureMouse/Present, but before Handle/CompositionTarget/Frame teardown.
+        _ = DispatchMessageHook(0x0002 /* WM_DESTROY */, IntPtr.Zero, IntPtr.Zero);
+
         if (Handle != IntPtr.Zero)
         {
             UnregisterSource(this);
@@ -1085,7 +1091,29 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.DropText:
                 break;
             case SdlEventKind.Quit:
-                break;
+                {
+                    List<SdlPresentationSource> live;
+                    lock (s_registryGate)
+                    {
+                        live = [.. s_sourcesByWindow.Values.Where(s => !s.DisposedFlag && !s.IsPopupWindow)];
+                    }
+
+                    if (live.Count == 0 && !DisposedFlag)
+                    {
+                        live.Add(this);
+                    }
+
+                    foreach (SdlPresentationSource recipient in live)
+                    {
+                        if (!recipient.DisposedFlag)
+                        {
+                            _ = recipient.DispatchMessageHook(0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+                            recipient.Frame.RequestClose();
+                        }
+                    }
+
+                    break;
+                }
             case SdlEventKind.WindowCloseRequested:
                 // Reached when another source's pump consumed this window's close-requested
                 // and routed it here; the owning frame must be marked closing either way.
@@ -1126,6 +1154,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
                 break;
             case SdlEventKind.WindowMoved:
+                Frame.Window?.SetObservedPosition(ev.Position);
+                _ = DispatchMessageHook(
+                    0x0003 /* WM_MOVE */,
+                    IntPtr.Zero,
+                    new IntPtr(((int)ev.Position.Y << 16) | ((int)ev.Position.X & 0xFFFF)));
                 break;
             default:
                 break;

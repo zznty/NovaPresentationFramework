@@ -1030,6 +1030,87 @@ public sealed partial class SdlPresentationSourceTests
         Assert.Null(source.Frame.Window!.CurrentCursor);
     }
 
+    [Fact]
+    public void Dispatch_Quit_SendsWmCloseToOpenTopLevelSources()
+    {
+        var parameters = new HwndSourceParameters("quit-test", Size, Size);
+        using var source = new SdlPresentationSource(parameters);
+        bool sawWmClose = false;
+        source.AddHook((IntPtr _, int msg, IntPtr _, IntPtr _, ref bool handled) =>
+        {
+            if (msg == 0x0010)
+            {
+                sawWmClose = true;
+            }
+
+            return IntPtr.Zero;
+        });
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.Quit,
+            WindowHandle.Invalid,
+            Nova.Geometry.Point.Origin,
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.None,
+            0,
+            null));
+
+        Assert.True(sawWmClose);
+        Assert.True(source.IsClosing);
+    }
+
+    [Fact]
+    public void Dispatch_WindowMoved_UpdatesPositionAndDispatchesWmMove()
+    {
+        var parameters = new HwndSourceParameters("move-test", Size, Size);
+        using var source = new SdlPresentationSource(parameters);
+        bool sawWmMove = false;
+        source.AddHook((IntPtr _, int msg, IntPtr _, IntPtr _, ref bool handled) =>
+        {
+            if (msg == 0x0003)
+            {
+                sawWmMove = true;
+            }
+
+            return IntPtr.Zero;
+        });
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.WindowMoved,
+            source.Frame.Window!.Handle,
+            new Nova.Geometry.Point(123, 456),
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.None,
+            0,
+            null));
+
+        Assert.True(sawWmMove);
+        Assert.Equal(new Nova.Geometry.Point(123, 456), source.Frame.Window!.Position);
+    }
+
+    [Fact]
+    public void Dispose_SynthesizesWmDestroyHook()
+    {
+        var parameters = new HwndSourceParameters("destroy-test", Size, Size);
+        var source = new SdlPresentationSource(parameters);
+        bool sawWmDestroy = false;
+        HwndSourceHook? hook = null;
+        hook = (IntPtr _, int msg, IntPtr _, IntPtr _, ref bool handled) =>
+        {
+            if (msg == 0x0002)
+            {
+                sawWmDestroy = true;
+                source.RemoveHook(hook!);
+            }
+
+            return IntPtr.Zero;
+        };
+        source.AddHook(hook);
+
+        source.Dispose();
+        Assert.True(sawWmDestroy);
+    }
+
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Value);

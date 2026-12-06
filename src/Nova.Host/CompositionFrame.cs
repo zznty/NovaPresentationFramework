@@ -222,8 +222,8 @@ public sealed class CompositionFrame : IDisposable
         if (ev.Kind == SdlEventKind.Quit)
         {
             Closing = true;
-            result = default;
-            return false;
+            result = ev;
+            return true;
         }
 
         if (ev.Kind == SdlEventKind.WindowCloseRequested && IsOwnWindow(ev.Window))

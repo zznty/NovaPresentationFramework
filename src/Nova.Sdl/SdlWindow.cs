@@ -32,7 +32,16 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         ArgumentNullException.ThrowIfNull(options);
         Options = options;
 
-        ulong flags = VulkanFlag | HighPixelDensityFlag;
+        ulong flags = 0;
+        if (options.Vulkan)
+        {
+            flags |= VulkanFlag;
+        }
+
+        if (options.HighDpi)
+        {
+            flags |= HighPixelDensityFlag;
+        }
         if (options.Resizable && options.Popup == PopupKind.None)
         {
             // Popups cannot be resized; SDL treats the request as irrelevant.
@@ -326,19 +335,31 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
 
     /// <summary>
     /// Requests a window position. Coordinates are screen coordinates; for popup windows
-    /// SDL wants them relative to the parent, so they are translated here. Wayland (and the
-    /// offscreen driver) refuse positioning for regular windows; managed
-    /// <see cref="Position"/> still updates.
+    /// SDL wants them relative to the parent, so they are translated here. When Wayland
+    /// (or the offscreen driver) refuses positioning for regular windows, managed
+    /// <see cref="Position"/> is refreshed from SDL instead of recording the rejected coordinates.
     /// </summary>
     public void SetPosition(int x, int y)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (!SdlApi.SetWindowPosition(_window, ToPopupOffset(x, isX: true), ToPopupOffset(y, isX: false)) && !IsUnsupported(out SdlException error))
+        if (SdlApi.SetWindowPosition(_window, ToPopupOffset(x, isX: true), ToPopupOffset(y, isX: false)))
+        {
+            Position = new Point(x, y);
+            return;
+        }
+
+        if (!IsUnsupported(out SdlException error))
         {
             throw error;
         }
 
-        Position = new Point(x, y);
+        Position = QueryPosition();
+    }
+
+    /// <summary>Records a compositor-reported window position from a WindowMoved event.</summary>
+    public void SetObservedPosition(Point position)
+    {
+        Position = position;
     }
 
     public void SetPixelSize(int width, int height)
@@ -456,6 +477,8 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
     /// which WPF menus rely on for click-outside-to-dismiss. A no-op when the video
     /// driver does not implement it (e.g. offscreen).
     /// </summary>
+    public bool IsMouseCaptured => _mouseCaptured;
+
     public void CaptureMouse(bool capture)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
