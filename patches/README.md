@@ -322,6 +322,14 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0058-linux-imaging-transforms-encoders-writeablebitmap.patch` — Linux managed WIC clipper/scaler/flip-rotator, BitmapEncoder, WriteableBitmap, Gray8, and WebP container format.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapEncoder.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/WriteableBitmap.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs`, generated against the intermediate state after 0057-linux-pts-multisection.
+
 - `0057-linux-pts-multisection.patch` — Map complex multi-section FsPageDetails in Pts.FsQueryPageDetails.
   Patched file: `PresentationFramework/MS/Internal/PtsHost/Pts.cs`, generated against the intermediate state after 0056-linux-fontfile-analyze-stream.
 

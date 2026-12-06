@@ -1,7 +1,14 @@
 using JetBrains.Annotations;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
+using SixLabors.ImageSharp.Formats.Bmp;
+using SixLabors.ImageSharp.Formats.Gif;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Tiff;
+using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 
 namespace Nova.Imaging;
 
@@ -39,6 +46,7 @@ public static class ManagedWicCodec
             WicContainerFormat.Jpeg => "image/jpeg,image/jpg,image/jpe,image/jfif",
             WicContainerFormat.Png => "image/png",
             WicContainerFormat.Tiff => "image/tiff,image/tif",
+            WicContainerFormat.Webp => "image/webp",
             WicContainerFormat.Wmp => "image/vnd.ms-photo",
             WicContainerFormat.Unknown => string.Empty,
             _ => string.Empty
@@ -181,51 +189,23 @@ public static class ManagedWicCodec
         out nint bitmapToken)
     {
         bitmapToken = 0;
-        if (pixelWidth <= 0 || pixelHeight <= 0 || buffer == 0 || bufferSize <= 0)
+        if (pixelWidth <= 0 || pixelHeight <= 0 || buffer == 0 || bufferSize <= 0 || strideBytes <= 0)
         {
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
 
-        int expected = checked(((pixelHeight - 1) * strideBytes) + (pixelWidth * 4));
-        if (bufferSize < expected)
+        int bytesPerPixel = ManagedWicBitmap.BytesPerPixelForFormat(sourceFormat);
+        int rowBytes = checked(pixelWidth * bytesPerPixel);
+        long expected = checked(((long)(pixelHeight - 1) * strideBytes) + rowBytes);
+        if (strideBytes < rowBytes || bufferSize < expected)
         {
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
 
-        Image<Bgra32> image = new(pixelWidth, pixelHeight);
         try
         {
-            image.ProcessPixelRows(accessor =>
-            {
-                byte* source = (byte*)buffer;
-                for (int y = 0; y < pixelHeight; y++)
-                {
-                    Span<Bgra32> row = accessor.GetRowSpan(y);
-                    byte* rowSource = source + ((long)y * strideBytes);
-                    for (int x = 0; x < pixelWidth; x++)
-                    {
-                        byte b = rowSource[x * 4];
-                        byte g = rowSource[(x * 4) + 1];
-                        byte r = rowSource[(x * 4) + 2];
-                        byte a = rowSource[(x * 4) + 3];
-                        if (sourceFormat == WicPixelFormat.Pbgra32)
-                        {
-                            // Premultiplied input: un-premultiply to the straight internal layout.
-                            if (a is not 0 and not 255)
-                            {
-                                r = (byte)Math.Min(255, ((r * 255) + (a / 2)) / a);
-                                g = (byte)Math.Min(255, ((g * 255) + (a / 2)) / a);
-                                b = (byte)Math.Min(255, ((b * 255) + (a / 2)) / a);
-                            }
-                        }
-
-                        // ImageSharp's Bgra32 ctor takes (r, g, b, a), not (b, g, r, a).
-                        row[x] = new Bgra32(r, g, b, a);
-                    }
-                }
-            });
-
-            ManagedWicBitmap? bitmap = new(image, WicPixelFormat.Bgra32, 96, 96);
+            Image<Bgra32> image = ManagedWicBitmap.ReadImageFromMemory(pixelWidth, pixelHeight, sourceFormat, strideBytes, buffer);
+            ManagedWicBitmap? bitmap = new(image, sourceFormat, 96, 96);
             try
             {
                 bitmapToken = WicHandleTable.Create(bitmap);
@@ -239,7 +219,6 @@ public static class ManagedWicCodec
         }
         catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException)
         {
-            image.Dispose();
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
     }
@@ -374,7 +353,7 @@ public static class ManagedWicCodec
             sourceHeight = bitmap.PixelHeight - sourceY;
         }
 
-        int bytesPerPixel = destinationFormat is WicPixelFormat.Bgr24 ? 3 : 4;
+        int bytesPerPixel = ManagedWicBitmap.BytesPerPixelForFormat(destinationFormat);
         int rowBytes = sourceWidth * bytesPerPixel;
         if (bufferSize < rowBytes || (sourceHeight > 1 && bufferSize < ((long)(sourceHeight - 1) * strideBytes) + rowBytes))
         {
@@ -452,14 +431,276 @@ public static class ManagedWicCodec
     }
 
 
-    /// <summary>Resolves a bitmap token, following a format-converter token to its source.</summary>
+    /// <summary>Creates an uninitialized clipper/scaler/flip-rotator slot token.</summary>
+    public static int CreateTransformSlot(out nint token)
+    {
+        ManagedWicTransformSlot? slot = new();
+        try
+        {
+            token = WicHandleTable.Create(slot);
+            slot = null;
+            return 0;
+        }
+        finally
+        {
+            slot?.Dispose();
+        }
+    }
+
+    /// <summary>Initializes a bitmap clipper token by cropping <paramref name="sourceToken"/>.</summary>
+    public static int BitmapClipperInitialize(nint clipperToken, nint sourceToken, int x, int y, int width, int height)
+    {
+        if (WicHandleTable.TryGet<ManagedWicTransformSlot>(clipperToken) is not { } slot ||
+            ResolveBitmap(sourceToken) is not { } source)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            x + width > source.PixelWidth || y + height > source.PixelHeight)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        Image<Bgra32> cropped = source.Image.Clone(ctx => ctx.Crop(new Rectangle(x, y, width, height)));
+        slot.Initialize(new ManagedWicBitmap(cropped, source.Format, source.DpiX, source.DpiY));
+        return 0;
+    }
+
+    /// <summary>Initializes a bitmap scaler token by resizing <paramref name="sourceToken"/>.</summary>
+    public static int BitmapScalerInitialize(nint scalerToken, nint sourceToken, int width, int height)
+    {
+        if (WicHandleTable.TryGet<ManagedWicTransformSlot>(scalerToken) is not { } slot ||
+            ResolveBitmap(sourceToken) is not { } source)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        if (width <= 0 || height <= 0)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        Image<Bgra32> resized = source.Image.Clone(ctx => ctx.Resize(width, height));
+        slot.Initialize(new ManagedWicBitmap(resized, source.Format, source.DpiX, source.DpiY));
+        return 0;
+    }
+
+    /// <summary>
+    /// Initializes a flip-rotator token. <paramref name="wicTransformOptions"/> matches
+    /// <c>WICBitmapTransformOptions</c>: bits 0..1 = Rotate0/90/180/270, bit 3 (0x8) = FlipHorizontal,
+    /// bit 4 (0x10) = FlipVertical.
+    /// </summary>
+    public static int BitmapFlipRotatorInitialize(nint rotatorToken, nint sourceToken, int wicTransformOptions)
+    {
+        if (WicHandleTable.TryGet<ManagedWicTransformSlot>(rotatorToken) is not { } slot ||
+            ResolveBitmap(sourceToken) is not { } source)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        RotateMode rotate = (wicTransformOptions & 0x3) switch
+        {
+            1 => RotateMode.Rotate90,
+            2 => RotateMode.Rotate180,
+            3 => RotateMode.Rotate270,
+            _ => RotateMode.None
+        };
+        bool flipH = (wicTransformOptions & 0x8) != 0;
+        bool flipV = (wicTransformOptions & 0x10) != 0;
+        if (flipH && flipV)
+        {
+            // FlipH + FlipV == Rotate180. Combine with rotate cleanly.
+            rotate = rotate switch
+            {
+                RotateMode.None => RotateMode.Rotate180,
+                RotateMode.Rotate90 => RotateMode.Rotate270,
+                RotateMode.Rotate180 => RotateMode.None,
+                RotateMode.Rotate270 => RotateMode.Rotate90,
+                _ => rotate
+            };
+            flipH = false;
+            flipV = false;
+        }
+
+        FlipMode flip = flipH ? FlipMode.Horizontal : flipV ? FlipMode.Vertical : FlipMode.None;
+        Image<Bgra32> transformed = source.Image.Clone(ctx =>
+        {
+            if (rotate != RotateMode.None || flip != FlipMode.None)
+            {
+                ctx.RotateFlip(rotate, flip);
+            }
+        });
+        slot.Initialize(new ManagedWicBitmap(transformed, source.Format, source.DpiX, source.DpiY));
+        return 0;
+    }
+
+    /// <summary>Creates a blank writable bitmap token for <c>WriteableBitmap</c>.</summary>
+    public static int CreateDoubleBufferedBitmap(
+        int pixelWidth,
+        int pixelHeight,
+        double dpiX,
+        double dpiY,
+        WicPixelFormat format,
+        out nint bitmapToken)
+    {
+        bitmapToken = 0;
+        if (pixelWidth <= 0 || pixelHeight <= 0)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        Image<Bgra32> image = new(pixelWidth, pixelHeight);
+        ManagedWicBitmap? bitmap = new(image, format, dpiX > 0 ? dpiX : 96, dpiY > 0 ? dpiY : 96);
+        try
+        {
+            _ = bitmap.EnsureBackBuffer();
+            bitmapToken = WicHandleTable.Create(bitmap);
+            bitmap = null;
+            return 0;
+        }
+        finally
+        {
+            bitmap?.Dispose();
+        }
+    }
+
+    /// <summary>Returns an AddRef'd backbuffer bitmap token and byte size for <c>WriteableBitmap</c>.</summary>
+    public static int DoubleBufferedBitmapGetBackBuffer(nint doubleBufferedToken, out nint backBufferToken, out uint bufferSize)
+    {
+        backBufferToken = 0;
+        bufferSize = 0;
+        if (ResolveBitmap(doubleBufferedToken) is not { } bitmap)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        (_, _, int size) = bitmap.EnsureBackBuffer();
+        WicHandleTable.AddRef(doubleBufferedToken);
+        backBufferToken = doubleBufferedToken;
+        bufferSize = (uint)size;
+        return 0;
+    }
+
+    /// <summary>Locks a bitmap's pinned native backbuffer (<c>IWICBitmap.Lock</c>).</summary>
+    public static int BitmapLock(nint bitmapToken, int x, int y, int width, int height, out nint lockToken)
+    {
+        lockToken = 0;
+        if (ResolveBitmap(bitmapToken) is not { } bitmap)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            x + width > bitmap.PixelWidth || y + height > bitmap.PixelHeight)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        (nint basePtr, int stride, int totalSize) = bitmap.EnsureBackBuffer();
+        int bpp = ManagedWicBitmap.BytesPerPixelForFormat(bitmap.Format);
+        int byteOffset = checked((y * stride) + (x * bpp));
+        int lockSize = checked(totalSize - byteOffset);
+        ManagedWicBitmapLock? bitmapLock = new(bitmap, basePtr + byteOffset, stride, lockSize);
+        try
+        {
+            lockToken = WicHandleTable.Create(bitmapLock);
+            bitmapLock = null;
+            return 0;
+        }
+        finally
+        {
+            bitmapLock?.Dispose();
+        }
+    }
+
+    /// <summary>Returns the locked buffer stride in bytes (<c>IWICBitmapLock.GetStride</c>).</summary>
+    public static int BitmapLockGetStride(nint lockToken, out uint stride)
+    {
+        stride = 0;
+        if (WicHandleTable.TryGet<ManagedWicBitmapLock>(lockToken) is not { } bitmapLock)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        stride = (uint)bitmapLock.Stride;
+        return 0;
+    }
+
+    /// <summary>Returns the locked buffer pointer and size (<c>IWICBitmapLock.GetDataPointer</c>).</summary>
+    public static int BitmapLockGetDataPointer(nint lockToken, out uint bufferSize, out nint dataPointer)
+    {
+        bufferSize = 0;
+        dataPointer = 0;
+        if (WicHandleTable.TryGet<ManagedWicBitmapLock>(lockToken) is not { } bitmapLock)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        bufferSize = (uint)bitmapLock.BufferSize;
+        dataPointer = bitmapLock.DataPointer;
+        return 0;
+    }
+
+    /// <summary>
+    /// Encodes one or more bitmap tokens to <paramref name="stream"/> in the requested container
+    /// format using ImageSharp encoders (PNG, JPEG, BMP, GIF, TIFF, WebP).
+    /// </summary>
+    public static int EncodeFrames(Stream stream, WicContainerFormat format, ReadOnlySpan<nint> frameTokens, int jpegQuality = 75)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (frameTokens.IsEmpty)
+        {
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        if (ResolveBitmap(frameTokens[0]) is not { } first)
+        {
+            return unchecked((int)0x80004003); // E_POINTER
+        }
+
+        IImageEncoder encoder = format switch
+        {
+            WicContainerFormat.Png => new PngEncoder(),
+            WicContainerFormat.Jpeg => new JpegEncoder { Quality = Math.Clamp(jpegQuality, 1, 100) },
+            WicContainerFormat.Bmp => new BmpEncoder(),
+            WicContainerFormat.Gif => new GifEncoder(),
+            WicContainerFormat.Tiff => new TiffEncoder(),
+            WicContainerFormat.Webp => new WebpEncoder(),
+            _ => throw new NotSupportedException($"Encoding container format '{format}' is not supported.")
+        };
+
+        if (frameTokens.Length == 1 || format is not (WicContainerFormat.Gif or WicContainerFormat.Tiff))
+        {
+            first.Image.Save(stream, encoder);
+            return 0;
+        }
+
+        using Image<Bgra32> combined = first.Image.Clone();
+        for (int i = 1; i < frameTokens.Length; i++)
+        {
+            if (ResolveBitmap(frameTokens[i]) is not { } next)
+            {
+                return unchecked((int)0x80004003); // E_POINTER
+            }
+
+            _ = combined.Frames.AddFrame(next.Image.Frames[next.FrameIndex]);
+        }
+
+        combined.Save(stream, encoder);
+        return 0;
+    }
+
+    /// <summary>Resolves a bitmap token, following format-converter and transform slots to their bitmap.</summary>
     private static ManagedWicBitmap? ResolveBitmap(nint token)
     {
         return WicHandleTable.TryGet<ManagedWicBitmap>(token) is { } bitmap
             ? bitmap
             : WicHandleTable.TryGet<ManagedFormatConverter>(token) is { Source: not null } converter
                 ? converter.Source
-                : null;
+                : WicHandleTable.TryGet<ManagedWicTransformSlot>(token) is { Bitmap: not null } transform
+                    ? transform.Bitmap
+                    : null;
     }
 
     private static WicContainerFormat DetectContainerFormat(IImageFormat? format)
@@ -473,6 +714,7 @@ public static class ManagedWicCodec
             _ when format.Name.Equals("JPEG", StringComparison.OrdinalIgnoreCase) => WicContainerFormat.Jpeg,
             _ when format.Name.Equals("PNG", StringComparison.OrdinalIgnoreCase) => WicContainerFormat.Png,
             _ when format.Name.Equals("TIFF", StringComparison.OrdinalIgnoreCase) => WicContainerFormat.Tiff,
+            _ when format.Name.Equals("WEBP", StringComparison.OrdinalIgnoreCase) => WicContainerFormat.Webp,
             _ => WicContainerFormat.Unknown
         };
     }

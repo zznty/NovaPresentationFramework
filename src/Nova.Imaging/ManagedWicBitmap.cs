@@ -17,6 +17,9 @@ public sealed class ManagedWicBitmap : IDisposable
 {
     private bool _disposed;
     private Image<Bgra32> _image;
+    private nint _backBuffer;
+    private int _backBufferStride;
+    private int _backBufferSize;
 
     /// <summary>Wraps an existing image (ownership transfers to this instance).</summary>
     public ManagedWicBitmap(Image<Bgra32> image, WicPixelFormat format, double dpiX, double dpiY, int frameIndex = 0)
@@ -146,7 +149,160 @@ public sealed class ManagedWicBitmap : IDisposable
         return new ManagedWicBitmap(Image.Clone(), Format, DpiX, DpiY, FrameIndex);
     }
 
-    public void Dispose()
+    /// <summary>Allocates (if needed) and returns a pinned native pixel buffer in <see cref="Format"/>
+    /// layout for <c>WriteableBitmap</c> / <c>IWICBitmap.Lock</c>.</summary>
+    internal unsafe (nint Pointer, int Stride, int Size) EnsureBackBuffer()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_backBuffer == 0)
+        {
+            int bpp = BytesPerPixel(Format);
+            _backBufferStride = checked(PixelWidth * bpp);
+            _backBufferSize = checked(_backBufferStride * PixelHeight);
+            _backBuffer = (nint)NativeMemory.AllocZeroed((nuint)_backBufferSize);
+            CopyPixels(0, 0, PixelWidth, PixelHeight, Format, new Span<byte>((void*)_backBuffer, _backBufferSize), _backBufferStride);
+        }
+
+        return (_backBuffer, _backBufferStride, _backBufferSize);
+    }
+
+    /// <summary>Copies the pinned native backbuffer back into <see cref="Image"/> after a write lock releases.</summary>
+    internal unsafe void SyncFromBackBuffer()
+    {
+        if (_disposed || _backBuffer == 0)
+        {
+            return;
+        }
+
+        WritePixelsFromMemory(_image, Format, _backBufferStride, _backBuffer);
+    }
+
+    /// <summary>Creates a new <see cref="Image{Bgra32}"/> populated from caller memory in any supported <see cref="WicPixelFormat"/>.</summary>
+    internal static unsafe Image<Bgra32> ReadImageFromMemory(
+        int pixelWidth,
+        int pixelHeight,
+        WicPixelFormat sourceFormat,
+        int strideBytes,
+        nint buffer)
+    {
+        Image<Bgra32> image = new(pixelWidth, pixelHeight);
+        try
+        {
+            WritePixelsFromMemory(image, sourceFormat, strideBytes, buffer);
+            return image;
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
+    }
+
+    internal static unsafe void WritePixelsFromMemory(
+        Image<Bgra32> image,
+        WicPixelFormat sourceFormat,
+        int strideBytes,
+        nint buffer)
+    {
+        int pixelWidth = image.Width;
+        int pixelHeight = image.Height;
+        image.ProcessPixelRows(accessor =>
+        {
+            byte* source = (byte*)buffer;
+            for (int y = 0; y < pixelHeight; y++)
+            {
+                Span<Bgra32> row = accessor.GetRowSpan(y);
+                byte* rowSource = source + ((long)y * strideBytes);
+                switch (sourceFormat)
+                {
+                    case WicPixelFormat.Bgra32:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 4;
+                            row[x] = new Bgra32(rowSource[o + 2], rowSource[o + 1], rowSource[o], rowSource[o + 3]);
+                        }
+
+                        break;
+                    case WicPixelFormat.Pbgra32:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 4;
+                            byte b = rowSource[o];
+                            byte g = rowSource[o + 1];
+                            byte r = rowSource[o + 2];
+                            byte a = rowSource[o + 3];
+                            if (a is not 0 and not 255)
+                            {
+                                r = (byte)Math.Min(255, ((r * 255) + (a / 2)) / a);
+                                g = (byte)Math.Min(255, ((g * 255) + (a / 2)) / a);
+                                b = (byte)Math.Min(255, ((b * 255) + (a / 2)) / a);
+                            }
+
+                            row[x] = new Bgra32(r, g, b, a);
+                        }
+
+                        break;
+                    case WicPixelFormat.Bgr32:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 4;
+                            row[x] = new Bgra32(rowSource[o + 2], rowSource[o + 1], rowSource[o], 255);
+                        }
+
+                        break;
+                    case WicPixelFormat.Bgr24:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 3;
+                            row[x] = new Bgra32(rowSource[o + 2], rowSource[o + 1], rowSource[o], 255);
+                        }
+
+                        break;
+                    case WicPixelFormat.Rgba32:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 4;
+                            row[x] = new Bgra32(rowSource[o], rowSource[o + 1], rowSource[o + 2], rowSource[o + 3]);
+                        }
+
+                        break;
+                    case WicPixelFormat.Prgba32:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            int o = x * 4;
+                            byte r = rowSource[o];
+                            byte g = rowSource[o + 1];
+                            byte b = rowSource[o + 2];
+                            byte a = rowSource[o + 3];
+                            if (a is not 0 and not 255)
+                            {
+                                r = (byte)Math.Min(255, ((r * 255) + (a / 2)) / a);
+                                g = (byte)Math.Min(255, ((g * 255) + (a / 2)) / a);
+                                b = (byte)Math.Min(255, ((b * 255) + (a / 2)) / a);
+                            }
+
+                            row[x] = new Bgra32(r, g, b, a);
+                        }
+
+                        break;
+                    case WicPixelFormat.Gray8:
+                        for (int x = 0; x < pixelWidth; x++)
+                        {
+                            byte v = rowSource[x];
+                            row[x] = new Bgra32(v, v, v, 255);
+                        }
+
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(sourceFormat), sourceFormat, "Unsupported pixel format.");
+                }
+            }
+        });
+    }
+
+    internal static int BytesPerPixelForFormat(WicPixelFormat format) => BytesPerPixel(format);
+
+    public unsafe void Dispose()
     {
         if (_disposed)
         {
@@ -154,6 +310,12 @@ public sealed class ManagedWicBitmap : IDisposable
         }
 
         _disposed = true;
+        if (_backBuffer != 0)
+        {
+            NativeMemory.Free((void*)_backBuffer);
+            _backBuffer = 0;
+        }
+
         Image.Dispose();
     }
 
@@ -183,7 +345,7 @@ public sealed class ManagedWicBitmap : IDisposable
             int maxX = Math.Min(sourceX + sourceWidth, frameWidth);
             for (int x = sourceX; x < maxX; x++)
             {
-                WritePixel(pixels[rowBase + x], destination, destRowOffset + ((x - sourceX) * bytesPerPixel), premultiply, rgbaOrder);
+                WritePixel(pixels[rowBase + x], destination, destRowOffset + ((x - sourceX) * bytesPerPixel), bytesPerPixel, premultiply, rgbaOrder);
             }
         }
     }
@@ -213,7 +375,7 @@ public sealed class ManagedWicBitmap : IDisposable
             // is alive and stable for the duration of this copy.
             Span<Bgra32> row = frame.PixelBuffer.DangerousGetRowSpan(y);
             int destRowOffset = (y - sourceY) * destinationStrideBytes;
-            if (!premultiply && !rgbaOrder)
+            if (bytesPerPixel == 4 && !premultiply && !rgbaOrder)
             {
                 row[sourceX..maxX].CopyTo(
                     MemoryMarshal.Cast<byte, Bgra32>(destination[destRowOffset..(destRowOffset + ((maxX - sourceX) * bytesPerPixel))]));
@@ -222,22 +384,46 @@ public sealed class ManagedWicBitmap : IDisposable
 
             for (int x = sourceX; x < maxX; x++)
             {
-                WritePixel(row[x], destination, destRowOffset + ((x - sourceX) * bytesPerPixel), premultiply, rgbaOrder);
+                WritePixel(row[x], destination, destRowOffset + ((x - sourceX) * bytesPerPixel), bytesPerPixel, premultiply, rgbaOrder);
             }
         }
     }
 
-    private static void WritePixel(Bgra32 pixel, Span<byte> destination, int offset, bool premultiply, bool rgbaOrder)
+    private static void WritePixel(Bgra32 pixel, Span<byte> destination, int offset, int bytesPerPixel, bool premultiply, bool rgbaOrder)
     {
         byte a = pixel.A;
         byte b = pixel.B;
         byte g = pixel.G;
         byte r = pixel.R;
-        if (premultiply && a != 0)
+
+        if (bytesPerPixel == 1)
         {
-            b = (byte)(((b * a) + 127) / 255);
-            g = (byte)(((g * a) + 127) / 255);
-            r = (byte)(((r * a) + 127) / 255);
+            destination[offset] = (byte)(((77 * r) + (150 * g) + (29 * b) + 128) >> 8);
+            return;
+        }
+
+        if (bytesPerPixel == 3)
+        {
+            destination[offset] = b;
+            destination[offset + 1] = g;
+            destination[offset + 2] = r;
+            return;
+        }
+
+        if (premultiply)
+        {
+            if (a == 0)
+            {
+                b = 0;
+                g = 0;
+                r = 0;
+            }
+            else if (a != 255)
+            {
+                b = (byte)(((b * a) + 127) / 255);
+                g = (byte)(((g * a) + 127) / 255);
+                r = (byte)(((r * a) + 127) / 255);
+            }
         }
 
         if (rgbaOrder)

@@ -1,0 +1,487 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs b/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
+index e2bb11e..df1e3b2 100644
+--- a/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
++++ b/src/Microsoft.DotNet.Wpf/src/Common/Graphics/wgx_exports.cs
+@@ -187,8 +187,34 @@
+     #region MILSwDoubleBufferedBitmap
+     internal static class MILSwDoubleBufferedBitmap
+     {
++        internal static int /* HRESULT */ Create(
++            uint width,
++            uint height,
++            double dpiX,
++            double dpiY,
++            ref Guid pixelFormatGuid,
++            SafeMILHandle /* IWICPalette */ pPalette,
++            out SafeMILHandle /* CSwDoubleBufferedBitmap */ ppSwDoubleBufferedBitmap)
++        {
++            if (OperatingSystem.IsWindows())
++            {
++                return CreateCore(width, height, dpiX, dpiY, ref pixelFormatGuid, pPalette, out ppSwDoubleBufferedBitmap);
++            }
++
++            _ = pPalette;
++            int hr = Nova.Imaging.ManagedWicCodec.CreateDoubleBufferedBitmap(
++                checked((int)width),
++                checked((int)height),
++                dpiX,
++                dpiY,
++                MS.Win32.PresentationCore.UnsafeNativeMethods.WICBitmapSource.FromWicPixelFormatGuid(pixelFormatGuid),
++                out nint token);
++            ppSwDoubleBufferedBitmap = hr == 0 ? new SafeMILHandle(token) : null;
++            return hr;
++        }
++
+         [DllImport(DllImport.MilCore, EntryPoint = "MILSwDoubleBufferedBitmapCreate")]
+-        internal static extern int /* HRESULT */ Create(
++        private static extern int /* HRESULT */ CreateCore(
+             uint width,
+             uint height,
+             double dpiX,
+@@ -197,21 +223,61 @@
+             SafeMILHandle /* IWICPalette */ pPalette,
+             out SafeMILHandle /* CSwDoubleBufferedBitmap */ ppSwDoubleBufferedBitmap);
+ 
++        internal static void GetBackBuffer(
++            SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR,
++            out BitmapSourceSafeMILHandle /* IWICBitmap */ pBackBuffer,
++            out uint pBackBufferSize)
++        {
++            if (OperatingSystem.IsWindows())
++            {
++                GetBackBufferCore(THIS_PTR, out pBackBuffer, out pBackBufferSize);
++                return;
++            }
++
++            int hr = Nova.Imaging.ManagedWicCodec.DoubleBufferedBitmapGetBackBuffer(
++                THIS_PTR.DangerousGetHandle(),
++                out nint backBufferToken,
++                out pBackBufferSize);
++            MS.Internal.HRESULT.Check(hr);
++            pBackBuffer = new BitmapSourceSafeMILHandle(backBufferToken);
++        }
++
+         [DllImport(DllImport.MilCore, EntryPoint = "MILSwDoubleBufferedBitmapGetBackBuffer", PreserveSig = false)]
+-        internal static extern void GetBackBuffer(
++        private static extern void GetBackBufferCore(
+             SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR,
+             out BitmapSourceSafeMILHandle /* IWICBitmap */ pBackBuffer,
+             out uint pBackBufferSize
+             );
+ 
++        internal static void AddDirtyRect(
++            SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR,
++            ref Int32Rect dirtyRect)
++        {
++            if (OperatingSystem.IsWindows())
++            {
++                AddDirtyRectCore(THIS_PTR, ref dirtyRect);
++            }
++        }
++
+         [DllImport(DllImport.MilCore, EntryPoint = "MILSwDoubleBufferedBitmapAddDirtyRect", PreserveSig = false)]
+-        internal static extern void AddDirtyRect(
++        private static extern void AddDirtyRectCore(
+             SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR,
+             ref Int32Rect dirtyRect
+             );
+ 
++        internal static int /* HRESULT */ ProtectBackBuffer(
++            SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR)
++        {
++            if (OperatingSystem.IsWindows())
++            {
++                return ProtectBackBufferCore(THIS_PTR);
++            }
++
++            return 0;
++        }
++
+         [DllImport(DllImport.MilCore, EntryPoint = "MILSwDoubleBufferedBitmapProtectBackBuffer")]
+-        internal static extern int /* HRESULT */ ProtectBackBuffer(
++        private static extern int /* HRESULT */ ProtectBackBufferCore(
+             SafeMILHandle /* CSwDoubleBufferedBitmap */ THIS_PTR
+             );
+     }
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs
+index a5f8298..99bbf35 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapDecoder.cs
+@@ -1476,6 +1476,7 @@
+                 Nova.Imaging.WicContainerFormat.Jpeg => MILGuidData.GUID_ContainerFormatJpeg,
+                 Nova.Imaging.WicContainerFormat.Png => MILGuidData.GUID_ContainerFormatPng,
+                 Nova.Imaging.WicContainerFormat.Tiff => MILGuidData.GUID_ContainerFormatTiff,
++                Nova.Imaging.WicContainerFormat.Webp => new Guid("E094B0E2-67F2-45B3-B0EA-115337CA7CF3"),
+                 Nova.Imaging.WicContainerFormat.Wmp => MILGuidData.GUID_ContainerFormatWmp,
+                 _ => Guid.Empty
+             };
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapEncoder.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapEncoder.cs
+index b7b2370..6504fdb 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapEncoder.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/BitmapEncoder.cs
+@@ -315,6 +315,41 @@
+         {
+             VerifyAccess();
+             EnsureBuiltIn();
++
++            if (!OperatingSystem.IsWindows())
++            {
++                ArgumentNullException.ThrowIfNull(stream);
++                if (_hasSaved)
++                {
++                    throw new InvalidOperationException(SR.Image_OnlyOneSave);
++                }
++
++                if (_frames == null || _frames.Count <= 0)
++                {
++                    throw new System.NotSupportedException(SR.Format(SR.Image_NoFrames, null));
++                }
++
++                Nova.Imaging.WicContainerFormat format = MapContainerFormat(ContainerFormat);
++                int frameCount = _supportsMultipleFrames ? _frames.Count : 1;
++                nint[] tokens = new nint[frameCount];
++                for (int i = 0; i < frameCount; i++)
++                {
++                    BitmapFrame frame = _frames[i];
++                    if (frame == null)
++                    {
++                        throw new ArgumentNullException(nameof(Frames));
++                    }
++
++                    tokens[i] = frame.WicSourceHandle.DangerousGetHandle();
++                }
++
++                int quality = this is JpegBitmapEncoder jpeg ? jpeg.QualityLevel : 75;
++                HRESULT.Check(Nova.Imaging.ManagedWicCodec.EncodeFrames(stream, format, tokens, quality));
++                _encodeState = EncodeState.EncoderCommitted;
++                _hasSaved = true;
++                return;
++            }
++
+             EnsureUnmanagedEncoder();
+ 
+             // No-op to get rid of build error
+@@ -493,6 +528,17 @@
+ 
+         #region Private Methods
+ 
++        private static Nova.Imaging.WicContainerFormat MapContainerFormat(Guid containerFormat)
++        {
++            if (containerFormat == MILGuidData.GUID_ContainerFormatPng) return Nova.Imaging.WicContainerFormat.Png;
++            if (containerFormat == MILGuidData.GUID_ContainerFormatJpeg) return Nova.Imaging.WicContainerFormat.Jpeg;
++            if (containerFormat == MILGuidData.GUID_ContainerFormatBmp) return Nova.Imaging.WicContainerFormat.Bmp;
++            if (containerFormat == MILGuidData.GUID_ContainerFormatGif) return Nova.Imaging.WicContainerFormat.Gif;
++            if (containerFormat == MILGuidData.GUID_ContainerFormatTiff) return Nova.Imaging.WicContainerFormat.Tiff;
++            if (containerFormat == MILGuidData.GUID_ContainerFormatWmp) return Nova.Imaging.WicContainerFormat.Wmp;
++            return Nova.Imaging.WicContainerFormat.Unknown;
++        }
++
+         /// <summary>
+         /// Checks to see if encoder is built in.
+         /// </summary>
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/WriteableBitmap.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/WriteableBitmap.cs
+index c1642b5..22f4839 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/WriteableBitmap.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Imaging/WriteableBitmap.cs
+@@ -317,7 +317,14 @@
+ 
+                 if (_hasDirtyRects)
+                 {
+-                    SubscribeToCommittingBatch();
++                    if (OperatingSystem.IsWindows())
++                    {
++                        SubscribeToCommittingBatch();
++                    }
++                    else
++                    {
++                        _hasDirtyRects = false;
++                    }
+ 
+                     //
+                     // Notify listeners that we have changed.
+@@ -1131,7 +1138,7 @@
+             // If we're in BitmapSource mode, then just defer to the BitmapSource
+             // implementation.
+             //
+-            if (_actLikeSimpleBitmap)
++            if (_actLikeSimpleBitmap || !OperatingSystem.IsWindows())
+             {
+                 return base.AddRefOnChannelCore(channel);
+             }
+@@ -1190,7 +1197,7 @@
+             // If we're in BitmapSource mode, then just defer to the BitmapSource
+             // implementation.
+             //
+-            if (_actLikeSimpleBitmap)
++            if (_actLikeSimpleBitmap || !OperatingSystem.IsWindows())
+             {
+                 base.UpdateBitmapSourceResource(channel, skipOnChannelCheck);
+                 return;
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+index 96996f8..a42c17d 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+@@ -493,6 +493,7 @@
+                         Nova.Imaging.WicContainerFormat.Jpeg => MILGuidData.GUID_ContainerFormatJpeg,
+                         Nova.Imaging.WicContainerFormat.Png => MILGuidData.GUID_ContainerFormatPng,
+                         Nova.Imaging.WicContainerFormat.Tiff => MILGuidData.GUID_ContainerFormatTiff,
++                        Nova.Imaging.WicContainerFormat.Webp => new Guid("E094B0E2-67F2-45B3-B0EA-115337CA7CF3"),
+                         Nova.Imaging.WicContainerFormat.Wmp => MILGuidData.GUID_ContainerFormatWmp,
+                         _ => Guid.Empty
+                     };
+@@ -805,7 +806,7 @@
+                 UInt32 cbBufferSize,
+                 IntPtr /* BYTE* */ pvPixels);
+ 
+-            /// <summary>Maps the internal straight-BGRA layout to the WPF WIC pixel-format GUID.</summary>
++            /// <summary>Maps the internal layout to the WPF WIC pixel-format GUID.</summary>
+             private static Guid ToWicPixelFormatGuid(Nova.Imaging.WicPixelFormat format)
+             {
+                 return format switch
+@@ -813,6 +814,7 @@
+                     Nova.Imaging.WicPixelFormat.Pbgra32 => WICPixelFormatGUIDs.WICPixelFormat32bppPBGRA,
+                     Nova.Imaging.WicPixelFormat.Bgr24 => WICPixelFormatGUIDs.WICPixelFormat24bppBGR,
+                     Nova.Imaging.WicPixelFormat.Bgr32 => WICPixelFormatGUIDs.WICPixelFormat32bppBGR,
++                    Nova.Imaging.WicPixelFormat.Gray8 => WICPixelFormatGUIDs.WICPixelFormat8bppGray,
+                     _ => WICPixelFormatGUIDs.WICPixelFormat32bppBGRA
+                 };
+             }
+@@ -835,6 +837,11 @@
+                     return Nova.Imaging.WicPixelFormat.Bgr32;
+                 }
+ 
++                if (pixelFormatGuid == WICPixelFormatGUIDs.WICPixelFormat8bppGray)
++                {
++                    return Nova.Imaging.WicPixelFormat.Gray8;
++                }
++
+                 return Nova.Imaging.WicPixelFormat.Bgra32;
+             }
+         }
+@@ -1287,18 +1294,60 @@
+                 IntPtr pICodecFactory,
+                 out BitmapSourceSafeMILHandle /* IWICFormatConverter */ ppFormatConverter);
+ 
++            internal static int /* HRESULT */ CreateBitmapScaler(
++                IntPtr pICodecFactory,
++                out BitmapSourceSafeMILHandle /* IWICBitmapScaler */ ppBitmapScaler)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return CreateBitmapScalerCore(pICodecFactory, out ppBitmapScaler);
++                }
++
++                int hr = Nova.Imaging.ManagedWicCodec.CreateTransformSlot(out nint token);
++                ppBitmapScaler = hr == 0 ? new BitmapSourceSafeMILHandle(token) : null;
++                return hr;
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICImagingFactory_CreateBitmapScaler_Proxy")]
+-            internal static extern int /* HRESULT */ CreateBitmapScaler(
++            private static extern int /* HRESULT */ CreateBitmapScalerCore(
+                 IntPtr pICodecFactory,
+                 out BitmapSourceSafeMILHandle /* IWICBitmapScaler */ ppBitmapScaler);
+ 
++            internal static int /* HRESULT */ CreateBitmapClipper(
++                IntPtr pICodecFactory,
++                out BitmapSourceSafeMILHandle /* IWICBitmapClipper */ ppBitmapClipper)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return CreateBitmapClipperCore(pICodecFactory, out ppBitmapClipper);
++                }
++
++                int hr = Nova.Imaging.ManagedWicCodec.CreateTransformSlot(out nint token);
++                ppBitmapClipper = hr == 0 ? new BitmapSourceSafeMILHandle(token) : null;
++                return hr;
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICImagingFactory_CreateBitmapClipper_Proxy")]
+-            internal static extern int /* HRESULT */ CreateBitmapClipper(
++            private static extern int /* HRESULT */ CreateBitmapClipperCore(
+                 IntPtr pICodecFactory,
+                 out BitmapSourceSafeMILHandle /* IWICBitmapClipper */ ppBitmapClipper);
+ 
++            internal static int /* HRESULT */ CreateBitmapFlipRotator(
++                IntPtr pICodecFactory,
++                out BitmapSourceSafeMILHandle /* IWICBitmapFlipRotator */ ppBitmapFlipRotator)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return CreateBitmapFlipRotatorCore(pICodecFactory, out ppBitmapFlipRotator);
++                }
++
++                int hr = Nova.Imaging.ManagedWicCodec.CreateTransformSlot(out nint token);
++                ppBitmapFlipRotator = hr == 0 ? new BitmapSourceSafeMILHandle(token) : null;
++                return hr;
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICImagingFactory_CreateBitmapFlipRotator_Proxy")]
+-            internal static extern int /* HRESULT */ CreateBitmapFlipRotator(
++            private static extern int /* HRESULT */ CreateBitmapFlipRotatorCore(
+                 IntPtr pICodecFactory,
+                 out BitmapSourceSafeMILHandle /* IWICBitmapFlipRotator */ ppBitmapFlipRotator);
+ 
+@@ -1488,8 +1537,27 @@
+ 
+         internal static class WICBitmapClipper
+         {
++            internal static int /* HRESULT */ Initialize(
++                System.Windows.Media.SafeMILHandle /* IWICBitmapClipper */ THIS_PTR,
++                System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
++                ref Int32Rect prc)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return InitializeCore(THIS_PTR, source, ref prc);
++                }
++
++                return Nova.Imaging.ManagedWicCodec.BitmapClipperInitialize(
++                    THIS_PTR.DangerousGetHandle(),
++                    source.DangerousGetHandle(),
++                    prc.X,
++                    prc.Y,
++                    prc.Width,
++                    prc.Height);
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmapClipper_Initialize_Proxy")]
+-            internal static extern int /* HRESULT */ Initialize(
++            private static extern int /* HRESULT */ InitializeCore(
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapClipper */ THIS_PTR,
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
+                 ref Int32Rect prc);
+@@ -1497,8 +1565,24 @@
+ 
+         internal static class WICBitmapFlipRotator
+         {
++            internal static int /* HRESULT */ Initialize(
++                System.Windows.Media.SafeMILHandle /* IWICBitmapFlipRotator */ THIS_PTR,
++                System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
++                WICBitmapTransformOptions options)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return InitializeCore(THIS_PTR, source, options);
++                }
++
++                return Nova.Imaging.ManagedWicCodec.BitmapFlipRotatorInitialize(
++                    THIS_PTR.DangerousGetHandle(),
++                    source.DangerousGetHandle(),
++                    (int)options);
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmapFlipRotator_Initialize_Proxy")]
+-            internal static extern int /* HRESULT */ Initialize(
++            private static extern int /* HRESULT */ InitializeCore(
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapFlipRotator */ THIS_PTR,
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
+                 WICBitmapTransformOptions options);
+@@ -1506,8 +1590,28 @@
+ 
+         internal static class WICBitmapScaler
+         {
++            internal static int /* HRESULT */ Initialize(
++                System.Windows.Media.SafeMILHandle /* IWICBitmapScaler */ THIS_PTR,
++                System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
++                uint width,
++                uint height,
++                WICInterpolationMode mode)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return InitializeCore(THIS_PTR, source, width, height, mode);
++                }
++
++                _ = mode;
++                return Nova.Imaging.ManagedWicCodec.BitmapScalerInitialize(
++                    THIS_PTR.DangerousGetHandle(),
++                    source.DangerousGetHandle(),
++                    checked((int)width),
++                    checked((int)height));
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmapScaler_Initialize_Proxy")]
+-            internal static extern int /* HRESULT */ Initialize(
++            private static extern int /* HRESULT */ InitializeCore(
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapScaler */ THIS_PTR,
+                 System.Windows.Media.SafeMILHandle /* IWICBitmapSource */ source,
+                 uint width,
+@@ -1607,8 +1711,31 @@
+ 
+         internal static class WICBitmap
+         {
++            internal static int /* HRESULT */ Lock(
++                System.Windows.Media.SafeMILHandle /* IWICBitmap */ THIS_PTR,
++                ref Int32Rect prcLock,
++                LockFlags flags,
++                out SafeMILHandle /* IWICBitmapLock* */ ppILock)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return LockCore(THIS_PTR, ref prcLock, flags, out ppILock);
++                }
++
++                _ = flags;
++                int hr = Nova.Imaging.ManagedWicCodec.BitmapLock(
++                    THIS_PTR.DangerousGetHandle(),
++                    prcLock.X,
++                    prcLock.Y,
++                    prcLock.Width,
++                    prcLock.Height,
++                    out nint lockToken);
++                ppILock = hr == 0 ? new SafeMILHandle(lockToken) : null;
++                return hr;
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmap_Lock_Proxy")]
+-            internal static extern int /* HRESULT */ Lock(
++            private static extern int /* HRESULT */ LockCore(
+                 System.Windows.Media.SafeMILHandle /* IWICBitmap */ THIS_PTR,
+                 ref Int32Rect prcLock,
+                 LockFlags flags,
+@@ -1641,14 +1768,42 @@
+ 
+         internal static class WICBitmapLock
+         {
++            internal static int /* HRESULT */ GetStride(
++                SafeMILHandle /* IWICBitmapLock */ pILock,
++                ref uint pcbStride)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return GetStrideCore(pILock, ref pcbStride);
++                }
++
++                return Nova.Imaging.ManagedWicCodec.BitmapLockGetStride(pILock.DangerousGetHandle(), out pcbStride);
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmapLock_GetStride_Proxy")]
+-            internal static extern int /* HRESULT */ GetStride(
++            private static extern int /* HRESULT */ GetStrideCore(
+                 SafeMILHandle /* IWICBitmapLock */ pILock,
+                 ref uint pcbStride
+                 );
+ 
++            internal static int /* HRESULT */ GetDataPointer(
++                SafeMILHandle /* IWICBitmapLock */ pILock,
++                ref uint pcbBufferSize,
++                ref IntPtr ppbData)
++            {
++                if (OperatingSystem.IsWindows())
++                {
++                    return GetDataPointerCore(pILock, ref pcbBufferSize, ref ppbData);
++                }
++
++                return Nova.Imaging.ManagedWicCodec.BitmapLockGetDataPointer(
++                    pILock.DangerousGetHandle(),
++                    out pcbBufferSize,
++                    out ppbData);
++            }
++
+             [DllImport(DllImport.WindowsCodecs, EntryPoint = "IWICBitmapLock_GetDataPointer_STA_Proxy")]
+-            internal static extern int /* HRESULT */ GetDataPointer(
++            private static extern int /* HRESULT */ GetDataPointerCore(
+                 SafeMILHandle /* IWICBitmapLock */ pILock,
+                 ref uint pcbBufferSize,
+                 ref IntPtr ppbData

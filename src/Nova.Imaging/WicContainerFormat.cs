@@ -17,5 +17,6 @@ public enum WicContainerFormat
     Jpeg,
     Png,
     Tiff,
+    Webp,
     Wmp
 }
