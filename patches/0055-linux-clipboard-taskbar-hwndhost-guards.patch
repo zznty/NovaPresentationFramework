@@ -1,0 +1,264 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
+index 444b1c7..8d955d9 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
+@@ -1251,6 +1251,11 @@
+         {
+             CheckInitialized();
+ 
++            if (!OperatingSystem.IsWindows())
++            {
++                throw new PlatformNotSupportedException("Glyph outline extraction is not yet implemented on this host.");
++            }
++
+             unsafe
+             {
+                 byte* pMilPathGeometry;
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
+index edc7287..c2a79df 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/clipboard.cs
+@@ -96,7 +96,16 @@
+     /// <summary>
+     ///  Get audio data as Stream from Clipboard.
+     /// </summary>
+-    public static Stream? GetAudioStream() => GetTypedDataIfAvailable<Stream>(DataFormatNames.WaveAudio);
++    public static Stream? GetAudioStream()
++    {
++        if (!OperatingSystem.IsWindows())
++        {
++            byte[]? wav = Nova.Sdl.SdlHost.GetClipboardData("audio/wav");
++            return wav is null ? null : new MemoryStream(wav, writable: false);
++        }
++
++        return GetTypedDataIfAvailable<Stream>(DataFormatNames.WaveAudio);
++    }
+ 
+     /// <summary>
+     ///  Get data for the specified data format from Clipboard.
+@@ -471,7 +480,12 @@
+                 return Nova.Sdl.SdlHost.HasClipboardData("text/uri-list");
+             }
+ 
+-            return false;
++            if (format == DataFormats.WaveAudio)
++            {
++                return Nova.Sdl.SdlHost.HasClipboardData("audio/wav");
++            }
++
++            return Nova.Sdl.SdlHost.HasClipboardData(JsonMimeFor(format));
+         }
+ 
+         return GetDataObject() is { } dataObject && dataObject.GetDataPresent(format, IsDataFormatAutoConvert(format));
+@@ -484,9 +498,18 @@
+     {
+         if (!OperatingSystem.IsWindows())
+         {
+-            return format == DataFormats.UnicodeText || format == DataFormats.Text
+-                ? Nova.Sdl.SdlHost.GetClipboardText()
+-                : null;
++            if (format == DataFormats.UnicodeText || format == DataFormats.Text)
++            {
++                return Nova.Sdl.SdlHost.GetClipboardText();
++            }
++
++            if (format == DataFormats.WaveAudio)
++            {
++                byte[]? wav = Nova.Sdl.SdlHost.GetClipboardData("audio/wav");
++                return wav is null ? null : new MemoryStream(wav, writable: false);
++            }
++
++            return null;
+         }
+ 
+         return GetDataObject() is { } dataObject
+@@ -505,15 +528,31 @@
+             {
+                 Nova.Sdl.SdlHost.SetClipboardText(text);
+             }
++            else if (format == DataFormats.WaveAudio && data is Stream stream)
++            {
++                using MemoryStream copy = new();
++                stream.CopyTo(copy);
++                Nova.Sdl.SdlHost.SetClipboardData(new Dictionary<string, byte[]>
++                {
++                    ["audio/wav"] = copy.ToArray()
++                });
++            }
+ 
+             return;
+         }
+ 
++        SetDataInternalCore(format, data);
++    }
++
++    private static void SetDataInternalCore(string format, object data)
++    {
+         DataObject dataObject = new();
+         dataObject.SetData(format, data, IsDataFormatAutoConvert(format));
+         SetDataObject(dataObject, copy: true);
+     }
+ 
++    private static string JsonMimeFor(string format) => "application/x-nova-json+" + format;
++
+     /// <summary>
+     ///  Check the auto convert for the specified data format.
+     /// </summary>
+@@ -679,7 +718,21 @@
+         [NotNullWhen(true), MaybeNullWhen(false)] out T data)
+     {
+         data = default;
+-        resolver.OrThrowIfNull();
++        ArgumentNullException.ThrowIfNull(resolver);
++        if (!OperatingSystem.IsWindows())
++        {
++            return TryGetDataLinux(format, out data);
++        }
++
++        return TryGetDataCore(format, resolver, out data);
++    }
++
++    private static bool TryGetDataCore<T>(
++        string format,
++        Func<TypeName, Type?> resolver,
++        [NotNullWhen(true), MaybeNullWhen(false)] out T data)
++    {
++        data = default;
+         if (!ClipboardCore.IsValidTypeForFormat(typeof(T), format)
+             || GetDataObject() is not { } dataObject)
+         {
+@@ -713,6 +766,19 @@
+         [NotNullWhen(true), MaybeNullWhen(false)] out T data)
+     {
+         data = default;
++        if (!OperatingSystem.IsWindows())
++        {
++            return TryGetDataLinux(format, out data);
++        }
++
++        return TryGetDataCore(format, out data);
++    }
++
++    private static bool TryGetDataCore<T>(
++        string format,
++        [NotNullWhen(true), MaybeNullWhen(false)] out T data)
++    {
++        data = default;
+         if (!ClipboardCore.IsValidTypeForFormat(typeof(T), format)
+             || GetDataObject() is not { } dataObject)
+         {
+@@ -729,8 +795,69 @@
+         ArgumentNullException.ThrowIfNull(data);
+         ArgumentException.ThrowIfNullOrWhiteSpace(format);
+ 
++        if (!OperatingSystem.IsWindows())
++        {
++            byte[] utf8 = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data);
++            Nova.Sdl.SdlHost.SetClipboardData(new Dictionary<string, byte[]>
++            {
++                [JsonMimeFor(format)] = utf8
++            });
++            return;
++        }
++
++        SetDataAsJsonCore(format, data);
++    }
++
++    private static void SetDataAsJsonCore<T>(string format, T data)
++    {
+         DataObject dataObject = new();
+         dataObject.SetDataAsJson(format, data);
+         SetDataObject(dataObject, copy: true);
+     }
++
++    private static bool TryGetDataLinux<T>(
++        string format,
++        [NotNullWhen(true), MaybeNullWhen(false)] out T data)
++    {
++        data = default;
++        if (string.IsNullOrWhiteSpace(format))
++        {
++            return false;
++        }
++
++        byte[]? json = Nova.Sdl.SdlHost.GetClipboardData(JsonMimeFor(format));
++        if (json is not null)
++        {
++            try
++            {
++                T? parsed = System.Text.Json.JsonSerializer.Deserialize<T>(json);
++                if (parsed is not null)
++                {
++                    data = parsed;
++                    return true;
++                }
++            }
++            catch (System.Text.Json.JsonException)
++            {
++                return false;
++            }
++            catch (NotSupportedException)
++            {
++                return false;
++            }
++        }
++
++        if (typeof(T) == typeof(string) &&
++            (format == DataFormats.UnicodeText || format == DataFormats.Text || format == DataFormats.StringFormat))
++        {
++            string text = Nova.Sdl.SdlHost.GetClipboardText();
++            if (text.Length > 0)
++            {
++                data = (T)(object)text;
++                return true;
++            }
++        }
++
++        return false;
++    }
+ }
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs
+index 2f947eb..d3f016c 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs
+@@ -923,6 +923,12 @@
+             PresentationSource source = PresentationSource.CriticalFromVisual(this, false /* enable2DTo3DTransition */);
+             if(source != null)
+             {
++                if (!OperatingSystem.IsWindows())
++                {
++                    _isBuildingWindow = false;
++                    throw new PlatformNotSupportedException("HwndHost requires Win32 child HWNDs and is not supported on Linux.");
++                }
++
+                 HwndSource hwndSource = source as HwndSource ;
+                 if(hwndSource != null)
+                 {
+@@ -1000,6 +1006,11 @@
+ 
+         private void BuildWindow(HandleRef hwndParent)
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                throw new PlatformNotSupportedException("HwndHost requires Win32 child HWNDs and is not supported on Linux.");
++            }
++
+             // Demand unmanaged code to the caller. IT'S RISKY TO REMOVE THIS
+             DemandIfUntrusted();
+ 
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+index df406a7..a0e9df6 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+@@ -6635,6 +6635,11 @@
+ 
+         private void ApplyTaskbarItemInfo()
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                return;
++            }
++
+             if (!Utilities.IsOSWindows7OrNewer)
+             {
+                 if (TraceShell.IsEnabled)

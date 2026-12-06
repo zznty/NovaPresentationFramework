@@ -74,6 +74,7 @@ SERIES=(
     0052-wpf-nuget-config-feeds
     0053-unregistered-live-fixes
     0054-window-dialoghide-linux-guard
+    0055-linux-clipboard-taskbar-hwndhost-guards
 
 
 

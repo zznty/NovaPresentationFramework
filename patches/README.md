@@ -322,6 +322,13 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0055-linux-clipboard-taskbar-hwndhost-guards.patch` — Linux guards for Clipboard generic/audio APIs, TaskbarItemInfo, HwndHost, and GlyphTypeface.ComputeGlyphOutline.
+  Patched files:
+  `PresentationCore/System/Windows/clipboard.cs`,
+  `PresentationCore/System/Windows/Media/GlyphTypeface.cs`,
+  `PresentationFramework/System/Windows/Window.cs`,
+  `PresentationFramework/System/Windows/Interop/HwndHost.cs`, generated against the intermediate state after 0054-window-dialoghide-linux-guard.
+
 - `0054-window-dialoghide-linux-guard.patch` — modal `Close()` no longer aborts on
   Linux (2026-09-13). `DoDialogHide` asserted `_threadWindowHandles != null` and then called
   `EnableThreadWindows(true)`, but Linux never creates that list: the enumeration sits inside
