@@ -55,76 +55,129 @@ internal static class PtsFormatter
             return err;
         }
 
-        err = info.GetSectionProperties(
-            client, sectionName, out int fNewPage, out uint fswdir, out int fApplyColumnBalancing,
-            out int ccol, out int cSegmentDefinedColumnSpanAreas, out int cHeightDefinedColumnSpanAreas);
-        if (err != 0)
-        {
-            return err;
-        }
-
-        if (cSegmentDefinedColumnSpanAreas != 0 || cHeightDefinedColumnSpanAreas != 0)
-        {
-            throw new PtsException("segment-defined / height-defined column-span areas");
-        }
-
-        err = info.GetMainTextSegment(client, sectionName, out IntPtr segment);
-        if (err != 0)
-        {
-            return err;
-        }
-
-        // Column layout: single column for a bottomless page.
-        FsColumnInfo[] columns = new FsColumnInfo[Math.Max(ccol, 1)];
-        unsafe
-        {
-            fixed (FsColumnInfo* pColumns = columns)
-            {
-                err = info.GetSectionColumnInfo(client, sectionName, fswdir, columns.Length, pColumns, out int ccolActual);
-                if (err != 0)
-                {
-                    return err;
-                }
-            }
-        }
-
-        int contentWidth = columns[0].DurWidth;
         page.SectionName = sectionName;
-        page.Fswdir = fswdir;
-        page.CColumns = columns.Length;
-        page.PageBodyRect = new FsRect(0, 0, contentWidth, 0);
-        page.PageBodyBbox = new FsBbox(0, default);
+        page.Fswdir = pageFswdir;
+        page.CColumns = 1;
         page.Tracks.Clear();
+        page.Sections.Clear();
+
+        int maxWidth = 0;
+        int totalHeight = 0;
+        IntPtr currentSection = sectionName;
 
         store.FormattingPage = page;
         try
         {
-            PtsErr subtrackErr = FormatSubtrack(
-                store, segment, 0, 0, fswdir, 0, contentWidth, 0,
-                out fmt, out int dvrUsed, out FsBbox subtrackBbox);
-            if (subtrackErr != PtsErr.None)
+            while (currentSection != IntPtr.Zero)
             {
-                return subtrackErr;
+                err = info.GetSectionProperties(
+                    client, currentSection, out int fNewPage, out uint fswdir, out int fApplyColumnBalancing,
+                    out int ccol, out int cSegmentDefinedColumnSpanAreas, out int cHeightDefinedColumnSpanAreas);
+                if (err != 0)
+                {
+                    return err;
+                }
+
+                if (cSegmentDefinedColumnSpanAreas != 0 || cHeightDefinedColumnSpanAreas != 0)
+                {
+                    throw new PtsException("segment-defined / height-defined column-span areas");
+                }
+
+                if (ccol > 1)
+                {
+                    throw new PtsException($"multi-column layout (ccol={ccol})");
+                }
+
+                err = info.GetMainTextSegment(client, currentSection, out IntPtr segment);
+                if (err != 0)
+                {
+                    return err;
+                }
+
+                FsColumnInfo[] columns = new FsColumnInfo[Math.Max(ccol, 1)];
+                int ccolActual;
+                unsafe
+                {
+                    fixed (FsColumnInfo* pColumns = columns)
+                    {
+                        err = info.GetSectionColumnInfo(client, currentSection, fswdir, columns.Length, pColumns, out ccolActual);
+                        if (err != 0)
+                        {
+                            return err;
+                        }
+                    }
+                }
+
+                if (ccolActual > 1)
+                {
+                    throw new PtsException($"multi-column layout (ccol={ccolActual})");
+                }
+
+                int contentWidth = columns[0].DurWidth;
+                if (page.Sections.Count == 0)
+                {
+                    page.Fswdir = fswdir;
+                }
+
+                PtsErr subtrackErr = FormatSubtrack(
+                    store, segment, 0, 0, fswdir, 0, contentWidth, totalHeight,
+                    out fmt, out int dvrUsed, out FsBbox subtrackBbox);
+                if (subtrackErr != PtsErr.None)
+                {
+                    return subtrackErr;
+                }
+
+                FsSubtrackState mainSubtrack = store.SubtrackHandle != IntPtr.Zero
+                    ? store.FindSubtrack(store.SubtrackHandle) ?? throw new PtsException("main subtrack missing")
+                    : throw new PtsException("main subtrack missing");
+                FsRect sectionRect = new(0, totalHeight, contentWidth, dvrUsed);
+                FsBbox sectionBbox = subtrackBbox.FDefined != 0
+                    ? new FsBbox(1, new FsRect(subtrackBbox.Fsrc.U, totalHeight + subtrackBbox.Fsrc.V, subtrackBbox.Fsrc.DU, subtrackBbox.Fsrc.DV))
+                    : new FsBbox(1, sectionRect);
+                FsTrackState track = new()
+                {
+                    Handle = mainSubtrack.Handle,
+                    Nms = mainSubtrack.Nms,
+                    Fsrc = sectionRect,
+                    Bbox = sectionBbox,
+                    Paras = mainSubtrack.Paras
+                };
+                page.Tracks.Add(track);
+                store.RegisterTrackAlias(track.Handle, track);
+                page.Sections.Add(new FsSectionState
+                {
+                    SectionName = currentSection,
+                    Fswdir = fswdir,
+                    CColumns = 1,
+                    BodyRect = sectionRect,
+                    BodyBbox = sectionBbox,
+                    Tracks = [track]
+                });
+
+                maxWidth = Math.Max(maxWidth, contentWidth);
+                totalHeight += dvrUsed;
+
+                if (info.GetNextSection is null)
+                {
+                    break;
+                }
+
+                err = info.GetNextSection(client, currentSection, out int fFoundNext, out IntPtr nextSection);
+                if (err != 0)
+                {
+                    return err;
+                }
+
+                if (fFoundNext == 0 || nextSection == IntPtr.Zero || nextSection == currentSection)
+                {
+                    break;
+                }
+
+                currentSection = nextSection;
             }
 
-            // The main segment's subtrack is the page's single (simple-page) track.
-            FsSubtrackState mainSubtrack = store.SubtrackHandle != IntPtr.Zero
-                ? store.FindSubtrack(store.SubtrackHandle) ?? throw new PtsException("main subtrack missing")
-                : throw new PtsException("main subtrack missing");
-            FsTrackState track = new()
-            {
-                Handle = mainSubtrack.Handle,
-                Nms = mainSubtrack.Nms,
-                Fsrc = new FsRect(0, 0, contentWidth, dvrUsed),
-                Bbox = subtrackBbox.FDefined != 0
-                    ? subtrackBbox
-                    : new FsBbox(1, new FsRect(0, 0, contentWidth, dvrUsed)),
-                Paras = mainSubtrack.Paras
-            };
-            page.Tracks.Add(track);
-            store.RegisterTrackAlias(track.Handle, track);
-            page.PageBodyRect = track.Fsrc;
-            page.PageBodyBbox = track.Bbox;
+            page.PageBodyRect = new FsRect(0, 0, maxWidth, totalHeight);
+            page.PageBodyBbox = new FsBbox(1, page.PageBodyRect);
         }
         finally
         {
@@ -182,6 +235,23 @@ internal static class PtsFormatter
         store.RemovePage(pageHandle);
     }
 
+    /// <summary>
+    /// Destroys a standalone or nested subtrack and every client object it owns
+    /// (<c>FsDestroySubtrack</c>). Idempotent if the subtrack was already destroyed.
+    /// </summary>
+    public static void DestroySubtrack(PtsStore store, IntPtr subtrackHandle)
+    {
+        FsSubtrackState? subtrack = store.FindSubtrack(subtrackHandle);
+        if (subtrack is null)
+        {
+            return;
+        }
+
+        DestroyParaList(store, subtrack.Paras);
+        subtrack.Paras.Clear();
+        store.RemoveSubtrack(subtrackHandle);
+    }
+
     private static void DestroyParaList(PtsStore store, List<FsParaState> paras)
     {
         FsContextInfo info = store.Info;
@@ -194,34 +264,34 @@ internal static class PtsFormatter
                 if (line.Pfsline != IntPtr.Zero)
                 {
                     _ = info.DestroyLine(client, line.Pfsline);
+                    line.Pfsline = IntPtr.Zero;
                 }
 
                 if (line.Pfsbreakreclineclient != IntPtr.Zero)
                 {
                     _ = info.DestroyLineBreakRecord(client, line.Pfsbreakreclineclient);
+                    line.Pfsbreakreclineclient = IntPtr.Zero;
                 }
             }
 
             if (para.Pfsparaclient != IntPtr.Zero)
             {
                 _ = info.DestroyParaclient(client, para.Pfsparaclient);
+                para.Pfsparaclient = IntPtr.Zero;
             }
 
             if (para.McsClientOut != IntPtr.Zero)
             {
                 _ = info.DestroyMcsclient(client, para.McsClientOut);
+                para.McsClientOut = IntPtr.Zero;
             }
 
             // Container paragraphs carry their own subtrack with further paragraphs; destroy
             // those recursively so every para client / line created during formatting is released.
             if (para.SubtrackHandle != IntPtr.Zero)
             {
-                FsSubtrackState? nested = store.FindSubtrack(para.SubtrackHandle);
-                if (nested is not null)
-                {
-                    DestroyParaList(store, nested.Paras);
-                    store.RemoveSubtrack(para.SubtrackHandle);
-                }
+                DestroySubtrack(store, para.SubtrackHandle);
+                para.SubtrackHandle = IntPtr.Zero;
             }
         }
     }

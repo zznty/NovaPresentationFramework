@@ -189,8 +189,8 @@ public static class PtsExports
     /// <summary>Destroys a subtrack's stored paragraphs (<c>FsDestroySubtrack</c>).</summary>
     public static int FsDestroySubtrack(IntPtr pfsContext, IntPtr pfsSubtrack)
     {
-        _ = GetStore(pfsContext);
-        _ = pfsSubtrack;
+        PtsStore store = GetStore(pfsContext);
+        PtsFormatter.DestroySubtrack(store, pfsSubtrack);
         return (int)PtsErr.None;
     }
 
@@ -206,11 +206,30 @@ public static class PtsExports
     // Queries
     // ------------------------------------------------------------------
 
-    /// <summary>Query page details (<c>FsQueryPageDetails</c>); simple single-track page.</summary>
+    /// <summary>Query page details (<c>FsQueryPageDetails</c>); simple for single-section, complex for multi-section.</summary>
     public static int FsQueryPageDetails(IntPtr pfsContext, IntPtr pPage, out FsPageDetails pPageDetails)
     {
         PtsStore store = GetStore(pfsContext);
         FsPageState page = store.FindPage(pPage) ?? throw new PtsException("unknown page handle");
+        if (page.Tracks.Count == 0)
+        {
+            throw new PtsException("page has no formatted tracks");
+        }
+
+        if (page.Sections.Count > 1)
+        {
+            pPageDetails = new FsPageDetails
+            {
+                Fskupd = FsKUpdate.New,
+                FSimple = 0,
+                FswdirPageProper = page.Fswdir,
+                FsrcPageBody = page.PageBodyRect,
+                FsbboxPageBody = page.PageBodyBbox,
+                CSections = page.Sections.Count
+            };
+            return (int)PtsErr.None;
+        }
+
         FsTrackState track = page.Tracks[0];
         pPageDetails = new FsPageDetails
         {
@@ -232,7 +251,7 @@ public static class PtsExports
         return (int)PtsErr.None;
     }
 
-    /// <summary>Query the page's section list (<c>FsQueryPageSectionList</c>); single section.</summary>
+    /// <summary>Query the page's section list (<c>FsQueryPageSectionList</c>).</summary>
     public static unsafe int FsQueryPageSectionList(
         IntPtr pfsContext,
         IntPtr pPage,
@@ -242,19 +261,20 @@ public static class PtsExports
     {
         PtsStore store = GetStore(pfsContext);
         FsPageState page = store.FindPage(pPage) ?? throw new PtsException("unknown page handle");
-        cActualSize = 1;
-        if (cArraySize >= 1 && rgSectionDescription is not null)
+        cActualSize = page.Sections.Count;
+        for (int i = 0; i < Math.Min(cArraySize, page.Sections.Count) && rgSectionDescription is not null; i++)
         {
-            *rgSectionDescription = new FsSectionDescription
+            FsSectionState section = page.Sections[i];
+            rgSectionDescription[i] = new FsSectionDescription
             {
                 Fsupdinf = new FsUpdateInfo { Fskupd = FsKUpdate.New, DvrShifted = 0 },
-                Nms = page.SectionName,
-                Fsrc = page.PageBodyRect,
-                Fsbbox = page.PageBodyBbox,
+                Nms = section.SectionName,
+                Fsrc = section.BodyRect,
+                Fsbbox = section.BodyBbox,
                 FOtherSectionInside = 0,
                 DvrUsedTop = 0,
                 DvrUsedBottom = 0,
-                Pfssection = page.SectionName
+                Pfssection = section.SectionName
             };
         }
 
@@ -265,17 +285,17 @@ public static class PtsExports
     public static int FsQuerySectionDetails(IntPtr pfsContext, IntPtr pSection, out FsSectionDetails pSectionDetails)
     {
         PtsStore store = GetStore(pfsContext);
-        FsPageState page = store.FindPageBySection(pSection) ?? throw new PtsException("unknown section handle");
+        FsSectionState section = store.FindSection(pSection) ?? throw new PtsException("unknown section handle");
         pSectionDetails = new FsSectionDetails
         {
             FFootnotesAsPagenotes = 0,
             WithPageNotes = new FsSectionDetailsWithPageNotes
             {
-                Fswdir = page.Fswdir,
+                Fswdir = section.Fswdir,
                 FColumnBalancingApplied = 0,
-                FsrcSectionBody = page.PageBodyRect,
-                FsbboxSectionBody = page.PageBodyBbox,
-                CBasicColumns = page.CColumns,
+                FsrcSectionBody = section.BodyRect,
+                FsbboxSectionBody = section.BodyBbox,
+                CBasicColumns = section.CColumns,
                 CSegmentDefinedColumnSpanAreas = 0,
                 CHeightDefinedColumnSpanAreas = 0,
                 FsrcEndnote = default,
@@ -296,15 +316,15 @@ public static class PtsExports
         out int cActualSize)
     {
         PtsStore store = GetStore(pfsContext);
-        FsPageState page = store.FindPageBySection(pSection) ?? throw new PtsException("unknown section handle");
-        cActualSize = page.Tracks.Count;
-        for (int i = 0; i < Math.Min(cArraySize, page.Tracks.Count) && rgColumnDescription is not null; i++)
+        FsSectionState section = store.FindSection(pSection) ?? throw new PtsException("unknown section handle");
+        cActualSize = section.Tracks.Count;
+        for (int i = 0; i < Math.Min(cArraySize, section.Tracks.Count) && rgColumnDescription is not null; i++)
         {
-            FsTrackState track = page.Tracks[i];
+            FsTrackState track = section.Tracks[i];
             rgColumnDescription[i] = new FsTrackDescription
             {
                 Fsupdinf = new FsUpdateInfo { Fskupd = FsKUpdate.New, DvrShifted = 0 },
-                Nms = page.SectionName,
+                Nms = section.SectionName,
                 Fsrc = track.Fsrc,
                 Fsbbox = track.Bbox,
                 FTrackRelativeToRect = 0,

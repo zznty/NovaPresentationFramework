@@ -322,6 +322,9 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0057-linux-pts-multisection.patch` — Map complex multi-section FsPageDetails in Pts.FsQueryPageDetails.
+  Patched file: `PresentationFramework/MS/Internal/PtsHost/Pts.cs`, generated against the intermediate state after 0056-linux-fontfile-analyze-stream.
+
 - `0056-linux-fontfile-analyze-stream.patch` — FontFile.Analyze supports stream-backed URIs matching patch 0031.
   Patched file: `PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs`, generated against the intermediate state after 0055-linux-clipboard-taskbar-hwndhost-guards.
 

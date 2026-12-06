@@ -1,0 +1,57 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/PtsHost/Pts.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/PtsHost/Pts.cs
+index 0b6e403..3e5e429 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/PtsHost/Pts.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/PtsHost/Pts.cs
+@@ -4219,20 +4219,38 @@
+             pPageDetails = default;
+             pPageDetails.fskupd = (FSKUPDATE)novaDetails.Fskupd;
+             pPageDetails.fSimple = novaDetails.FSimple;
+-            pPageDetails.u.simple.trackdescr.fsupdinf.fskupd = (FSKUPDATE)novaDetails.Simple.Trackdescr.Fsupdinf.Fskupd;
+-            pPageDetails.u.simple.trackdescr.fsupdinf.dvrShifted = novaDetails.Simple.Trackdescr.Fsupdinf.DvrShifted;
+-            pPageDetails.u.simple.trackdescr.nms = novaDetails.Simple.Trackdescr.Nms;
+-            pPageDetails.u.simple.trackdescr.fsrc.u = novaDetails.Simple.Trackdescr.Fsrc.U;
+-            pPageDetails.u.simple.trackdescr.fsrc.v = novaDetails.Simple.Trackdescr.Fsrc.V;
+-            pPageDetails.u.simple.trackdescr.fsrc.du = novaDetails.Simple.Trackdescr.Fsrc.DU;
+-            pPageDetails.u.simple.trackdescr.fsrc.dv = novaDetails.Simple.Trackdescr.Fsrc.DV;
+-            pPageDetails.u.simple.trackdescr.fsbbox.fDefined = novaDetails.Simple.Trackdescr.Fsbbox.FDefined;
+-            pPageDetails.u.simple.trackdescr.fsbbox.fsrc.u = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.U;
+-            pPageDetails.u.simple.trackdescr.fsbbox.fsrc.v = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.V;
+-            pPageDetails.u.simple.trackdescr.fsbbox.fsrc.du = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.DU;
+-            pPageDetails.u.simple.trackdescr.fsbbox.fsrc.dv = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.DV;
+-            pPageDetails.u.simple.trackdescr.fTrackRelativeToRect = novaDetails.Simple.Trackdescr.FTrackRelativeToRect;
+-            pPageDetails.u.simple.trackdescr.pfstrack = novaDetails.Simple.Trackdescr.Pfstrack;
++            if (novaDetails.FSimple != 0)
++            {
++                pPageDetails.u.simple.trackdescr.fsupdinf.fskupd = (FSKUPDATE)novaDetails.Simple.Trackdescr.Fsupdinf.Fskupd;
++                pPageDetails.u.simple.trackdescr.fsupdinf.dvrShifted = novaDetails.Simple.Trackdescr.Fsupdinf.DvrShifted;
++                pPageDetails.u.simple.trackdescr.nms = novaDetails.Simple.Trackdescr.Nms;
++                pPageDetails.u.simple.trackdescr.fsrc.u = novaDetails.Simple.Trackdescr.Fsrc.U;
++                pPageDetails.u.simple.trackdescr.fsrc.v = novaDetails.Simple.Trackdescr.Fsrc.V;
++                pPageDetails.u.simple.trackdescr.fsrc.du = novaDetails.Simple.Trackdescr.Fsrc.DU;
++                pPageDetails.u.simple.trackdescr.fsrc.dv = novaDetails.Simple.Trackdescr.Fsrc.DV;
++                pPageDetails.u.simple.trackdescr.fsbbox.fDefined = novaDetails.Simple.Trackdescr.Fsbbox.FDefined;
++                pPageDetails.u.simple.trackdescr.fsbbox.fsrc.u = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.U;
++                pPageDetails.u.simple.trackdescr.fsbbox.fsrc.v = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.V;
++                pPageDetails.u.simple.trackdescr.fsbbox.fsrc.du = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.DU;
++                pPageDetails.u.simple.trackdescr.fsbbox.fsrc.dv = novaDetails.Simple.Trackdescr.Fsbbox.Fsrc.DV;
++                pPageDetails.u.simple.trackdescr.fTrackRelativeToRect = novaDetails.Simple.Trackdescr.FTrackRelativeToRect;
++                pPageDetails.u.simple.trackdescr.pfstrack = novaDetails.Simple.Trackdescr.Pfstrack;
++            }
++            else
++            {
++                pPageDetails.u.complex.fswdirPageProper = novaDetails.FswdirPageProper;
++                pPageDetails.u.complex.fsupdinfPageBody.fskupd = (FSKUPDATE)novaDetails.Fskupd;
++                pPageDetails.u.complex.fsrcPageBody.u = novaDetails.FsrcPageBody.U;
++                pPageDetails.u.complex.fsrcPageBody.v = novaDetails.FsrcPageBody.V;
++                pPageDetails.u.complex.fsrcPageBody.du = novaDetails.FsrcPageBody.DU;
++                pPageDetails.u.complex.fsrcPageBody.dv = novaDetails.FsrcPageBody.DV;
++                pPageDetails.u.complex.fsbboxPageBody.fDefined = novaDetails.FsbboxPageBody.FDefined;
++                pPageDetails.u.complex.fsbboxPageBody.fsrc.u = novaDetails.FsbboxPageBody.Fsrc.U;
++                pPageDetails.u.complex.fsbboxPageBody.fsrc.v = novaDetails.FsbboxPageBody.Fsrc.V;
++                pPageDetails.u.complex.fsbboxPageBody.fsrc.du = novaDetails.FsbboxPageBody.Fsrc.DU;
++                pPageDetails.u.complex.fsbboxPageBody.fsrc.dv = novaDetails.FsbboxPageBody.Fsrc.DV;
++                pPageDetails.u.complex.cSections = novaDetails.CSections;
++            }
+             return rc;
+         }
+ 

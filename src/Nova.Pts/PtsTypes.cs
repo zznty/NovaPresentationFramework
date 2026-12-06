@@ -984,10 +984,16 @@ public struct FsPageDetails : IEquatable<FsPageDetails>
     public FsKUpdate Fskupd;
     public int FSimple;
     public FsPageDetailsSimple Simple;
+    public uint FswdirPageProper;
+    public FsRect FsrcPageBody;
+    public FsBbox FsbboxPageBody;
+    public int CSections;
 
     public readonly bool Equals(FsPageDetails other)
     {
-        return Fskupd == other.Fskupd && FSimple == other.FSimple && Simple == other.Simple;
+        return Fskupd == other.Fskupd && FSimple == other.FSimple && Simple == other.Simple
+            && FswdirPageProper == other.FswdirPageProper && FsrcPageBody == other.FsrcPageBody
+            && FsbboxPageBody == other.FsbboxPageBody && CSections == other.CSections;
     }
 
     public override readonly bool Equals(object? obj)
@@ -1001,6 +1007,10 @@ public struct FsPageDetails : IEquatable<FsPageDetails>
         h.Add(Fskupd);
         h.Add(FSimple);
         h.Add(Simple);
+        h.Add(FswdirPageProper);
+        h.Add(FsrcPageBody);
+        h.Add(FsbboxPageBody);
+        h.Add(CSections);
         return h.ToHashCode();
     }
 

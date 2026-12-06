@@ -497,6 +497,117 @@ public sealed class PtsEngineTests
         Assert.Contains("FsCreatePageFinite", ex.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void DestroySubtrack_ReleasesOwnedParaClientsAndLines()
+    {
+        (IntPtr context, Host host) = CreateContext();
+        try
+        {
+            int rc = PtsExports.FsFormatSubtrackBottomless(
+                context, SegmentHandle, 0, IntPtr.Zero, 0, 0, 0, 900, 0,
+                IntPtr.Zero, 0, 0,
+                out _, out IntPtr subtrack, out _, out _, out _, out _, out _, out _);
+            Assert.Equal(0, rc);
+            Assert.NotEqual(IntPtr.Zero, subtrack);
+            Assert.Equal(0, host.DestroyParaClientCalls);
+            Assert.Equal(0, host.DestroyLineCalls);
+
+            rc = PtsExports.FsDestroySubtrack(context, subtrack);
+            Assert.Equal(0, rc);
+            Assert.Equal(1, host.DestroyParaClientCalls);
+            Assert.Equal(2, host.DestroyLineCalls);
+
+            // Second destroy is a safe no-op (no double-destroy of client handles).
+            rc = PtsExports.FsDestroySubtrack(context, subtrack);
+            Assert.Equal(0, rc);
+            Assert.Equal(1, host.DestroyParaClientCalls);
+            Assert.Equal(2, host.DestroyLineCalls);
+        }
+        finally
+        {
+            _ = PtsExports.DestroyDocContext(context);
+        }
+    }
+
+    [Fact]
+    public void FormatPage_MultiColumn_ThrowsPtsExceptionInsteadOfSilentSingleColumn()
+    {
+        var host = new Host();
+        FsContextInfo info = host.BuildContextInfo();
+        info.GetSectionProperties = (IntPtr _, IntPtr _, out int fNewPage, out uint fswdir, out int fApplyColumnBalancing,
+            out int ccol, out int cSeg, out int cHeight) =>
+        {
+            fNewPage = 0;
+            fswdir = 0;
+            fApplyColumnBalancing = 0;
+            ccol = 2;
+            cSeg = 0;
+            cHeight = 0;
+            return PtsErr.None;
+        };
+        Assert.Equal(0, PtsExports.CreateDocContext(ref info, out IntPtr context));
+        try
+        {
+            PtsException ex = Assert.Throws<PtsException>(() =>
+                PtsExports.FsCreatePageBottomless(context, SectionHandle, out _, out _));
+            Assert.Contains("multi-column", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            _ = PtsExports.DestroyDocContext(context);
+        }
+    }
+
+    [Fact]
+    public unsafe void FormatPage_MultipleSections_StacksAndQueriesBothSections()
+    {
+        IntPtr section2 = new(0x11);
+        var host = new Host();
+        FsContextInfo info = host.BuildContextInfo();
+        info.GetNextSection = (IntPtr _, IntPtr nmsCur, out int fSuccess, out IntPtr nmsNext) =>
+        {
+            if (nmsCur == SectionHandle)
+            {
+                fSuccess = 1;
+                nmsNext = section2;
+            }
+            else
+            {
+                fSuccess = 0;
+                nmsNext = IntPtr.Zero;
+            }
+
+            return PtsErr.None;
+        };
+        Assert.Equal(0, PtsExports.CreateDocContext(ref info, out IntPtr context));
+        try
+        {
+            Assert.Equal(0, PtsExports.FsCreatePageBottomless(context, SectionHandle, out FsFmtResult fmt, out IntPtr page));
+            Assert.Equal(FsFmtResult.GoalReached, fmt);
+
+            Assert.Equal(0, PtsExports.FsQueryPageDetails(context, page, out FsPageDetails details));
+            Assert.Equal(0, details.FSimple);
+            Assert.Equal(2, details.CSections);
+
+            FsSectionDescription* sections = stackalloc FsSectionDescription[2];
+            Assert.Equal(0, PtsExports.FsQueryPageSectionList(context, page, 2, sections, out int actual));
+            Assert.Equal(2, actual);
+            Assert.Equal(SectionHandle, sections[0].Nms);
+            Assert.Equal(section2, sections[1].Nms);
+            Assert.Equal(0, sections[0].Fsrc.V);
+            Assert.True(sections[1].Fsrc.V > 0);
+            Assert.Equal(sections[0].Fsrc.DV, sections[1].Fsrc.V);
+
+            Assert.Equal(0, PtsExports.FsQuerySectionDetails(context, section2, out FsSectionDetails sec2Details));
+            Assert.Equal(1, sec2Details.WithPageNotes.CBasicColumns);
+            Assert.Equal(sections[1].Fsrc, sec2Details.WithPageNotes.FsrcSectionBody);
+        }
+        finally
+        {
+            _ = PtsExports.DestroyDocContext(context);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Struct layout pins vs the WPF nest ABI (PresentationFramework, internal types via
     // reflection). The Pts.cs wrapper reinterprets the pure-data structs with Unsafe.As, so the

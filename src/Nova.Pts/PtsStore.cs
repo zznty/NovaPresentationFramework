@@ -58,7 +58,20 @@ internal sealed class FsTrackState
 }
 
 /// <summary>
-/// One formatted page (bottomless single-column).
+/// One formatted section of a page.
+/// </summary>
+internal sealed class FsSectionState
+{
+    public required IntPtr SectionName;
+    public required uint Fswdir;
+    public required int CColumns;
+    public required FsRect BodyRect;
+    public required FsBbox BodyBbox;
+    public required List<FsTrackState> Tracks;
+}
+
+/// <summary>
+/// One formatted page (bottomless single-column, one or more vertical sections).
 /// </summary>
 internal sealed class FsPageState
 {
@@ -69,6 +82,7 @@ internal sealed class FsPageState
     public required FsRect PageBodyRect;
     public required FsBbox PageBodyBbox;
     public required List<FsTrackState> Tracks;
+    public List<FsSectionState> Sections = [];
 }
 
 /// <summary>
@@ -269,6 +283,23 @@ internal sealed class PtsStore
         return subtrack is null ? null : FindParaInList(subtrack.Paras, nmp);
     }
 
+    /// <summary>Finds the section state matching the given section name across all pages.</summary>
+    public FsSectionState? FindSection(IntPtr sectionName)
+    {
+        foreach (FsPageState page in _pages.Values)
+        {
+            foreach (FsSectionState section in page.Sections)
+            {
+                if (section.SectionName == sectionName)
+                {
+                    return section;
+                }
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Finds the page whose section name matches.</summary>
     public FsPageState? FindPageBySection(IntPtr sectionName)
     {
@@ -277,6 +308,14 @@ internal sealed class PtsStore
             if (page.SectionName == sectionName)
             {
                 return page;
+            }
+
+            foreach (FsSectionState section in page.Sections)
+            {
+                if (section.SectionName == sectionName)
+                {
+                    return page;
+                }
             }
         }
 

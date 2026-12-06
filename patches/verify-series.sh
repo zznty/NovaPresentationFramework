@@ -76,6 +76,7 @@ SERIES=(
     0054-window-dialoghide-linux-guard
     0055-linux-clipboard-taskbar-hwndhost-guards
     0056-linux-fontfile-analyze-stream
+    0057-linux-pts-multisection
 
 
 

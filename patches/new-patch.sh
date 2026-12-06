@@ -73,6 +73,7 @@ mapfile -t changed < <(printf '%s\n' "${changed[@]}" | awk '!seen[$0]++')
 
 new_patch="$tmp/$name.patch"
 : > "$new_patch"
+written_files=()
 for f in "${changed[@]}"; do
     [ -f "$SUBMODULE/$f" ] || {
         # Deleted file.
@@ -85,6 +86,7 @@ for f in "${changed[@]}"; do
                 echo "+++ /dev/null"
                 diff -u "$tmp/$f" /dev/null | tail -n +3
             } >> "$new_patch"
+            written_files+=("$f")
         else
             die "live file $f is neither modified nor deleted relative to the series"
         fi
@@ -104,6 +106,7 @@ for f in "${changed[@]}"; do
             echo "+++ b/$f"
             printf '%s\n' "$body"
         } >> "$new_patch"
+        written_files+=("$f")
     else
         # New file.
         {
@@ -114,6 +117,7 @@ for f in "${changed[@]}"; do
             echo "+++ b/$f"
             diff -u /dev/null "$SUBMODULE/$f" | tail -n +3
         } >> "$new_patch"
+        written_files+=("$f")
     fi
 done
 
@@ -131,9 +135,9 @@ for script in "$PATCH_DIR/verify-series.sh" "$REPO_ROOT/scripts/bootstrap-worktr
     sed -i "${last}a\\    $name" "$script"
 done
 
-readme_stub="- \`$name.patch\` — $description (2026-08-28).
-  New patched files:"
-for f in "${changed[@]}"; do
+readme_stub="- \`$name.patch\` — $description.
+  Patched files:"
+for f in "${written_files[@]}"; do
     readme_stub+="
   \`$f\`,"
 done
