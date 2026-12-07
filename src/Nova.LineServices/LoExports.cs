@@ -109,6 +109,7 @@ public static class LoExports
         nint handle = AllocHandle(context);
         context.Info.pols = handle;
         contextInfo.pols = handle;
+        context.TryInitializeInlineHandler(handle);
         ploc = handle;
         return LsErr.None;
     }
@@ -152,13 +153,32 @@ public static class LoExports
         return TryGetHandle<LoContext>(ploc, out _) ? LsErr.None : LsErr.InvalidContext;
     }
 
-    /// <summary>Set tab stops. v1 validates the context and does not consume tab runs; no-op success.</summary>
+    /// <summary>Set tab stops (incremental width and explicit tab stops).</summary>
     public static unsafe LsErr LoSetTabs(IntPtr ploc, int durIncrementalTab, int tabCount, LsTbd* pTabs)
     {
-        _ = durIncrementalTab;
-        _ = tabCount;
-        _ = pTabs;
-        return TryGetHandle<LoContext>(ploc, out _) ? LsErr.None : LsErr.InvalidContext;
+        if (!TryGetHandle(ploc, out LoContext? context))
+        {
+            return LsErr.InvalidContext;
+        }
+
+        context.DurIncrementalTab = Math.Max(0, durIncrementalTab);
+        if (tabCount > 0 && pTabs != null)
+        {
+            LsTbd[] stops = new LsTbd[tabCount];
+            for (int i = 0; i < tabCount; i++)
+            {
+                stops[i] = pTabs[i];
+            }
+
+            Array.Sort(stops, static (a, b) => a.ur.CompareTo(b.ur));
+            context.TabStops = stops;
+        }
+        else
+        {
+            context.TabStops = [];
+        }
+
+        return LsErr.None;
     }
 
     /// <summary>
@@ -228,8 +248,6 @@ public static class LoExports
         maxDepth = 0;
         lineWidths = default;
 
-        _ = ccpLim;
-        _ = dwLineFlags;
         _ = pInputBreakRec;
 
         if (!TryGetHandle(ploc, out LoContext? context))
@@ -238,7 +256,7 @@ public static class LoExports
         }
 
         LoLine line = new(context);
-        LsErr err = FormatLine(ploc, context, line, cp, durColumn, ref plslinfo, ref lineWidths);
+        LsErr err = FormatLine(ploc, context, line, cp, ccpLim, durColumn, dwLineFlags, ref plslinfo, ref lineWidths);
         if (err != LsErr.None)
         {
             return err;
@@ -308,25 +326,48 @@ public static class LoExports
             LsHeights heights = default;
             LSPOINT ptText = new() { x = x, y = pt.y };
             LSPOINT ptRun = ptText;
-            fixed (char* pText = line.Text)
-            fixed (int* pAdvances = line.Advances)
+            if (run.IsObject)
             {
-                LsErr err = drawTextRun(
-                    context.Info.pols,
-                    (Plsrun)(nuint)run.Run,
-                    ref ptText,
-                    pText + offset,
-                    pAdvances + offset,
-                    run.Length,
-                    line.Flow,
-                    displayMode,
-                    ref ptRun,
-                    ref heights,
-                    run.Width,
-                    ref clipRect);
-                if (err != LsErr.None)
+                if (context.TryDrawInlineObject(context.Info.pols, (Plsrun)(nuint)run.Run, ref ptRun, line.Flow, run.Width, out LsErr inlineErr))
                 {
-                    return err;
+                    if (inlineErr != LsErr.None)
+                    {
+                        return inlineErr;
+                    }
+                }
+            }
+            else
+            {
+                fixed (char* pText = line.Text)
+                fixed (int* pAdvances = line.Advances)
+                {
+                    LsErr err = drawTextRun(
+                        context.Info.pols,
+                        (Plsrun)(nuint)run.Run,
+                        ref ptText,
+                        pText + offset,
+                        pAdvances + offset,
+                        run.Length,
+                        line.Flow,
+                        displayMode,
+                        ref ptRun,
+                        ref heights,
+                        run.Width,
+                        ref clipRect);
+                    if (err != LsErr.None)
+                    {
+                        return err;
+                    }
+                }
+
+                if ((run.Flags & LsChpOptions.fUnderline) != 0 && run.Width > 0)
+                {
+                    _ = context.TryDrawUnderline(context.Info.pols, (Plsrun)(nuint)run.Run, ref ptRun, run.Width, line.Flow, displayMode, ref clipRect);
+                }
+
+                if ((run.Flags & LsChpOptions.fStrike) != 0 && run.Width > 0)
+                {
+                    _ = context.TryDrawStrikethrough(context.Info.pols, (Plsrun)(nuint)run.Run, ref ptRun, run.Width, line.Flow, displayMode, ref clipRect);
                 }
             }
 
@@ -1003,15 +1044,25 @@ public static class LoExports
         return ENotImplemented;
     }
 
+    private const uint LineFlagBreakAlways = 0x00000004;
+    private const uint LineFlagMinMax = 0x00000008;
+
     private static unsafe LsErr FormatLine(
         IntPtr pols,
         LoContext context,
         LoLine line,
         int cp,
+        int ccpLim,
         int durColumn,
+        uint dwLineFlags,
         ref LsLInfo info,
         ref LsLineWidths widths)
     {
+        int cpStart = cp;
+        int cpMax = ccpLim > 0 ? cpStart + ccpLim : int.MaxValue;
+        bool isMinMax = (dwLineFlags & LineFlagMinMax) != 0;
+        bool breakAlways = (dwLineFlags & LineFlagBreakAlways) != 0;
+
         LsPap pap = default;
         LsErr err = context.Info.pfnFetchPap!(pols, cp, ref pap);
         if (err != LsErr.None)
@@ -1021,17 +1072,25 @@ public static class LoExports
 
         if ((pap.grpf & LsPapOptions.fFmiAnm) != 0)
         {
-            // Auto-numbering needs GetAutoNumberInfo, which v1 does not install.
-            return LsErr.NotImplemented;
+            if (!context.TryGetAutoNumberInfo(pols, out int anmOffset, out int anmWidth))
+            {
+                return LsErr.NotImplemented;
+            }
+
+            widths.upStartMarker = anmOffset;
+            widths.upLimMarker = anmOffset + anmWidth;
         }
 
-        bool applyBreakingRules = (pap.grpf & LsPapOptions.fFmiApplyBreakingRules) != 0;
+        bool applyBreakingRules = ((pap.grpf & LsPapOptions.fFmiApplyBreakingRules) != 0) || breakAlways;
         LsTFlow flow = pap.lstflow;
         line.Flow = flow;
+        line.Grpf = pap.grpf;
 
         bool eol = false;
+        bool forcedBreak = false;
         LsEndRes endr = LsEndRes.endrEndPara;
         int remaining = durColumn;
+        int currentX = 0;
         // lscp is the Line Services character position handed to the callbacks; it diverges from
         // the client cp across zero-cp control runs (bidi reverse markers, which WPF emits as
         // spans that occupy one LSCP but no client character).
@@ -1054,6 +1113,7 @@ public static class LoExports
                 // markers) keep line.Runs empty, so a Runs.Count check would double-count.
                 widths.upStartMainText = lineProps.durLeft;
                 remaining -= lineProps.durLeft;
+                currentX = lineProps.durLeft;
                 marginSet = true;
             }
 
@@ -1125,10 +1185,32 @@ public static class LoExports
                 continue;
             }
 
-            // Inline object (embedded element): one client character, no real text. The width
-            // comes from the callbacks; the real WPF GetRunCharWidths reports 0 for synthetic
-            // runs because the object handler is not installed in v1 (LocbkGetObjectHandlerInfo
-            // is a documented stub), so real objects lay out zero-width but consume their cp.
+            if (cp >= cpMax)
+            {
+                // Reached ccpLim with more text still available: if the next char is a hard
+                // paragraph/line separator, consume it cleanly; otherwise end the line here.
+                char nextChar = usedBuffer ? line.Text[line.NumChars] : (textPointer != null ? textPointer[0] : '\0');
+                if (nextChar == context.Info.wchEndPara1 || nextChar == context.Info.wchEndPara2)
+                {
+                    endr = LsEndRes.endrEndPara;
+                    cp += 1;
+                }
+                else if (nextChar == context.Info.wchEndLineInPara)
+                {
+                    endr = LsEndRes.endrSoftCR;
+                    cp += 1;
+                }
+                else
+                {
+                    endr = LsEndRes.endrNormal;
+                }
+
+                break;
+            }
+
+            // Inline object (embedded element, e.g. InlineUIContainer): invoke WPF's registered
+            // InlineFormat handler when available to get real width & height metrics; otherwise
+            // fall back to MeasureWidth.
             if (chp.idObj == IdObjInlineObject)
             {
                 int objectLen = usedBuffer || textPointer != null ? Math.Max(1, len) : 0;
@@ -1145,7 +1227,17 @@ public static class LoExports
                 }
 
                 int objectWidth = 0;
-                if (objectLen > 0)
+                if (context.TryFormatInlineObject(pols, (Plsrun)(nuint)currRun, lscp, currentX, durColumn, out int formattedWidth, out LsHeights refH, out LsHeights presH, out LsErr inlineErr))
+                {
+                    if (inlineErr != LsErr.None)
+                    {
+                        return inlineErr;
+                    }
+
+                    objectWidth = formattedWidth;
+                    line.RecordInlineObjectHeights(refH, presH);
+                }
+                else if (objectLen > 0)
                 {
                     LsErr widthErr = MeasureWidth(pols, context, line, line.NumChars, currRun, objectLen, int.MaxValue, flow, out objectWidth, out _);
                     if (widthErr != LsErr.None)
@@ -1154,12 +1246,26 @@ public static class LoExports
                     }
                 }
 
-                line.AppendRun(cp, currRun, 1, objectWidth, isObject: true);
+                if (applyBreakingRules && line.Runs.Count > 0 && objectWidth > remaining)
+                {
+                    eol = true;
+                    endr = LsEndRes.endrNormal;
+                    break;
+                }
+
+                line.Advances[line.NumChars] = objectWidth;
+                line.AppendRun(cp, currRun, 1, objectWidth, isObject: true, chp.flags);
                 line.NumChars += 1;
                 remaining -= objectWidth;
+                currentX += objectWidth;
                 cp += 1;
                 lscp += Math.Max(1, len);
                 continue;
+            }
+
+            if (cpMax < int.MaxValue && len > cpMax - cp)
+            {
+                len = cpMax - cp;
             }
 
             if (!usedBuffer && textPointer != null)
@@ -1187,13 +1293,26 @@ public static class LoExports
                 break;
             }
 
-            // A hard line/para separator in the fetched text (WPF isolates these into their own
-            // runs, but a separator can arrive embedded in a fetched chunk) ends the line before
-            // it. The separator character is consumed as the line-ending newline: WPF derives
-            // the line's character range from cpLimToContinue, and Line.EndOfParagraph requires
-            // the TextEndOfParagraph/TextEndOfLine run to fall inside that range. Without the
-            // consume, the line loop re-formats at the separator and CountText asserts
-            // "Zero-length text line!".
+            // Apply configured tab stops to any tab characters in the measured run.
+            if (context.HasTabConfig)
+            {
+                int tabX = currentX;
+                int adjustedTotal = 0;
+                for (int i = 0; i < chars; i++)
+                {
+                    int idx = line.NumChars + i;
+                    int adv = line.Text[idx] == context.Info.wchTab
+                        ? context.NextTabAdvance(tabX)
+                        : line.Advances[idx];
+                    line.Advances[idx] = adv;
+                    tabX += adv;
+                    adjustedTotal += adv;
+                }
+
+                totalWidth = adjustedTotal;
+            }
+
+            // A hard line/para separator in the fetched text ends the line before it.
             int hardBreak = FindHardBreak(line, line.NumChars, chars, context);
             if (hardBreak >= 0)
             {
@@ -1206,7 +1325,7 @@ public static class LoExports
 
                 if (keep > 0)
                 {
-                    line.AppendRun(cp, currRun, keep, width);
+                    line.AppendRun(cp, currRun, keep, width, isObject: false, chp.flags);
                     line.NumChars += keep;
                 }
 
@@ -1225,13 +1344,7 @@ public static class LoExports
                 eol = true;
                 endr = LsEndRes.endrNormal;
 
-                // Append the measured run so the whole accumulated line is available for break
-                // scanning, then find the last break opportunity that fits the column (after a
-                // space, after a hyphen/dash, or between CJK ideographs) and trim to it. Without
-                // an opportunity, fall back to an emergency character break: keep all but the
-                // last character, or the whole line when it is a single over-wide character (the
-                // callbacks allow at most one character that does not fully fit).
-                line.AppendRun(cp, currRun, chars, totalWidth);
+                line.AppendRun(cp, currRun, chars, totalWidth, isObject: false, chp.flags);
                 line.NumChars += chars;
 
                 if (TryBreakAtOpportunity(line, context, pap.grpf, line.NumChars, durColumn - widths.upStartMainText, out int keep))
@@ -1239,19 +1352,36 @@ public static class LoExports
                     TrimRunsTo(line, keep);
                     line.NumChars = keep;
                 }
-                else if (line.NumChars > 1)
+                else
                 {
-                    TrimRunsTo(line, line.NumChars - 1);
-                    line.NumChars -= 1;
+                    forcedBreak = true;
+                    if (line.NumChars > 1)
+                    {
+                        int emergencyKeep = line.NumChars - 1;
+                        // Never split a UTF-16 surrogate pair in the middle.
+                        if (emergencyKeep > 0 &&
+                            char.IsHighSurrogate(line.Text[emergencyKeep - 1]) &&
+                            char.IsLowSurrogate(line.Text[emergencyKeep]))
+                        {
+                            emergencyKeep = emergencyKeep > 1 ? emergencyKeep - 1 : Math.Min(2, line.NumChars);
+                        }
+
+                        if (emergencyKeep < line.NumChars)
+                        {
+                            TrimRunsTo(line, emergencyKeep);
+                            line.NumChars = emergencyKeep;
+                        }
+                    }
                 }
 
                 cp = line.Runs[^1].StartCp + line.Runs[^1].Length;
             }
             else
             {
-                line.AppendRun(cp, currRun, chars, totalWidth);
+                line.AppendRun(cp, currRun, chars, totalWidth, isObject: false, chp.flags);
                 line.NumChars += chars;
                 remaining -= totalWidth;
+                currentX += totalWidth;
                 cp += chars;
                 lscp += chars;
             }
@@ -1265,7 +1395,7 @@ public static class LoExports
             widths.upLimLine += run.Width;
         }
 
-        widths.upMinLimLine = widths.upStartTrailing = widths.upLimLine;
+        widths.upStartTrailing = widths.upLimLine;
 
         if (line.NumChars > 0 && line.Runs.Count > 0)
         {
@@ -1281,11 +1411,23 @@ public static class LoExports
             widths.upStartTrailing = trailing;
         }
 
-        widths.upMinStartTrailing = widths.upStartTrailing;
+        if (isMinMax)
+        {
+            int minWord = ComputeMaxUnbreakableWidth(line, context, pap.grpf);
+            widths.upMinLimLine = widths.upStartMainText + minWord;
+            widths.upMinStartTrailing = widths.upMinLimLine;
+        }
+        else
+        {
+            widths.upMinLimLine = widths.upLimLine;
+            widths.upMinStartTrailing = widths.upStartTrailing;
+        }
 
         info.cpLimToContinue = cp;
         info.cpLimToStay = cp;
         info.endr = endr;
+        info.fForcedBreak = forcedBreak ? 1 : 0;
+        info.fFirstLineInPara = cpStart == pap.cpFirst ? 1 : 0;
         return LsErr.None;
     }
 
@@ -1396,6 +1538,25 @@ public static class LoExports
         int width = 0;
         for (int i = 0; i < scanEnd; i++)
         {
+            char ch = line.Text[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < scanEnd && char.IsLowSurrogate(line.Text[i + 1]))
+            {
+                width += line.Advances[i] + line.Advances[i + 1];
+                if (width > maxWidth)
+                {
+                    return keep > 0;
+                }
+
+                int scalar = char.ConvertToUtf32(ch, line.Text[i + 1]);
+                if (scalar is >= 0x20000 and <= 0x3FFFF)
+                {
+                    keep = i + 2;
+                }
+
+                i++;
+                continue;
+            }
+
             width += line.Advances[i];
             if (width > maxWidth)
             {
@@ -1404,13 +1565,39 @@ public static class LoExports
                 return keep > 0;
             }
 
-            if (IsBreakAfter(context, grpf, line.Text[i]))
+            if (IsBreakAfter(context, grpf, ch))
             {
                 keep = i + 1;
             }
         }
 
         return keep > 0;
+    }
+
+    /// <summary>Computes the widest unbreakable word/segment on <paramref name="line"/> for LineFlags.MinMax.</summary>
+    private static int ComputeMaxUnbreakableWidth(LoLine line, LoContext context, LsPapOptions grpf)
+    {
+        int maxWord = 0;
+        int current = 0;
+        for (int i = 0; i < line.NumChars; i++)
+        {
+            char ch = line.Text[i];
+            if (ch == context.Info.wchSpace)
+            {
+                maxWord = Math.Max(maxWord, current);
+                current = 0;
+                continue;
+            }
+
+            current += line.Advances[i];
+            if (IsBreakAfter(context, grpf, ch))
+            {
+                maxWord = Math.Max(maxWord, current);
+                current = 0;
+            }
+        }
+
+        return Math.Max(maxWord, current);
     }
 
     /// <summary>
@@ -1438,7 +1625,7 @@ public static class LoExports
                     newWidth -= line.Advances[c];
                 }
 
-                line.Runs[i] = new RunInfo(run.StartCp, run.Run, keep - idx, newWidth, run.IsObject);
+                line.Runs[i] = new RunInfo(run.StartCp, run.Run, keep - idx, newWidth, run.IsObject, run.Flags);
                 i++;
             }
 
@@ -1468,8 +1655,13 @@ public static class LoExports
 
         foreach (RunInfo run in line.Runs)
         {
-            AccumulateHeights(pols, context, (Plsrun)(nuint)run.Run, ref info);
+            if (!run.IsObject)
+            {
+                AccumulateHeights(pols, context, (Plsrun)(nuint)run.Run, ref info);
+            }
         }
+
+        line.MergeInlineObjectHeights(ref info);
     }
 
     private static void AccumulateHeights(IntPtr pols, LoContext context, Plsrun plsrun, ref LsLInfo info)
@@ -1792,8 +1984,71 @@ public static class LoExports
 
 }
 
-internal sealed class LoContext
+internal sealed unsafe class LoContext
 {
+    private delegate LsErr GetObjectHandlerInfoCallback(IntPtr pols, uint objectId, void* objectInfo);
+
+    private delegate LsErr InlineFormatCallback(
+        IntPtr pols,
+        Plsrun plsrun,
+        int lscpInline,
+        int currentPosition,
+        int rightMargin,
+        ref ObjDimNative pobjDim,
+        out int fFirstRealOnLine,
+        out int fPenPositionUsed,
+        out int breakBefore,
+        out int breakAfter);
+
+    private delegate LsErr InlineDrawCallback(
+        IntPtr pols,
+        Plsrun plsrun,
+        ref LSPOINT runOrigin,
+        LsTFlow textFlow,
+        int runWidth);
+
+    private delegate LsErr GetAutoNumberInfoCallback(
+        IntPtr pols,
+        ref LsKAlign alignment,
+        ref LsChp lschp,
+        ref IntPtr lsplsrun,
+        ref ushort addedChar,
+        ref LsChp lschpAddedChar,
+        ref IntPtr lsplsrunAddedChar,
+        ref int fWord95Model,
+        ref int offset,
+        ref int width);
+
+    private delegate LsErr DrawDecorationCallback(
+        IntPtr pols,
+        Plsrun plsrun,
+        uint type,
+        ref LSPOINT ptOrigin,
+        int length,
+        int thickness,
+        LsTFlow textFlow,
+        uint displayMode,
+        ref LSRECT clipRect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InlineInitNative
+    {
+        public uint DwVersion;
+        public IntPtr PfnFormat;
+        public IntPtr PfnDraw;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjDimNative
+    {
+        public LsHeights HeightsRef;
+        public LsHeights HeightsPres;
+        public int Dur;
+    }
+
+    private InlineFormatCallback? _inlineFormat;
+    private InlineDrawCallback? _inlineDraw;
+
     internal LoContext(LsContextInfo info, LscbkRedefined callbacks)
     {
         Info = info;
@@ -1807,12 +2062,153 @@ internal sealed class LoContext
 
     /// <summary>Number of live lines created from this context (ContextInUse check).</summary>
     internal int LiveLines;
+
+    internal int DurIncrementalTab { get; set; }
+
+    internal LsTbd[] TabStops { get; set; } = [];
+
+    internal bool HasTabConfig => DurIncrementalTab > 0 || TabStops.Length > 0;
+
+    internal int NextTabAdvance(int currentX)
+    {
+        for (int i = 0; i < TabStops.Length; i++)
+        {
+            if (TabStops[i].ur > currentX)
+            {
+                return TabStops[i].ur - currentX;
+            }
+        }
+
+        if (DurIncrementalTab > 0)
+        {
+            int next = ((currentX / DurIncrementalTab) + 1) * DurIncrementalTab;
+            return Math.Max(1, next - currentX);
+        }
+
+        return 0;
+    }
+
+    internal void TryInitializeInlineHandler(IntPtr pols)
+    {
+        if (Info.pfnGetObjectHandlerInfo == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            var getter = Marshal.GetDelegateForFunctionPointer<GetObjectHandlerInfoCallback>(Info.pfnGetObjectHandlerInfo);
+            InlineInitNative init = default;
+            if (getter(pols, 1u /* InlineObject */, &init) == LsErr.None)
+            {
+                if (init.PfnFormat != IntPtr.Zero)
+                {
+                    _inlineFormat = Marshal.GetDelegateForFunctionPointer<InlineFormatCallback>(init.PfnFormat);
+                }
+
+                if (init.PfnDraw != IntPtr.Zero)
+                {
+                    _inlineDraw = Marshal.GetDelegateForFunctionPointer<InlineDrawCallback>(init.PfnDraw);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            // Synthetic test contexts may supply sentinel pointers; keep inline handler unset.
+        }
+    }
+
+    internal bool TryFormatInlineObject(
+        IntPtr pols,
+        Plsrun plsrun,
+        int lscpInline,
+        int currentPosition,
+        int rightMargin,
+        out int width,
+        out LsHeights refHeights,
+        out LsHeights presHeights,
+        out LsErr err)
+    {
+        width = 0;
+        refHeights = default;
+        presHeights = default;
+        err = LsErr.None;
+        if (_inlineFormat is null)
+        {
+            return false;
+        }
+
+        ObjDimNative dim = default;
+        err = _inlineFormat(pols, plsrun, lscpInline, currentPosition, rightMargin, ref dim, out _, out _, out _, out _);
+        width = Math.Max(0, dim.Dur);
+        refHeights = dim.HeightsRef;
+        presHeights = dim.HeightsPres;
+        return true;
+    }
+
+    internal bool TryDrawInlineObject(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, LsTFlow flow, int width, out LsErr err)
+    {
+        err = LsErr.None;
+        if (_inlineDraw is null)
+        {
+            return false;
+        }
+
+        err = _inlineDraw(pols, plsrun, ref origin, flow, width);
+        return true;
+    }
+
+    internal bool TryGetAutoNumberInfo(IntPtr pols, out int offset, out int width)
+    {
+        offset = 0;
+        width = 0;
+        if (Info.pfnGetAutoNumberInfo == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var cb = Marshal.GetDelegateForFunctionPointer<GetAutoNumberInfoCallback>(Info.pfnGetAutoNumberInfo);
+        LsKAlign alignment = LsKAlign.lskalLeft;
+        LsChp chp = default;
+        IntPtr run = IntPtr.Zero;
+        ushort addedChar = 0;
+        LsChp addedChp = default;
+        IntPtr addedRun = IntPtr.Zero;
+        int fWord95 = 0;
+        return cb(pols, ref alignment, ref chp, ref run, ref addedChar, ref addedChp, ref addedRun, ref fWord95, ref offset, ref width) == LsErr.None;
+    }
+
+    internal bool TryDrawUnderline(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, int length, LsTFlow flow, uint displayMode, ref LSRECT clipRect)
+    {
+        if (Info.pfnDrawUnderline == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var cb = Marshal.GetDelegateForFunctionPointer<DrawDecorationCallback>(Info.pfnDrawUnderline);
+        _ = cb(pols, plsrun, 1u, ref origin, length, 1, flow, displayMode, ref clipRect);
+        return true;
+    }
+
+    internal bool TryDrawStrikethrough(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, int length, LsTFlow flow, uint displayMode, ref LSRECT clipRect)
+    {
+        if (Info.pfnDrawStrikethrough == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var cb = Marshal.GetDelegateForFunctionPointer<DrawDecorationCallback>(Info.pfnDrawStrikethrough);
+        _ = cb(pols, plsrun, 1u, ref origin, length, 1, flow, displayMode, ref clipRect);
+        return true;
+    }
 }
 
 internal sealed class LoLine
 {
     private const int InitialCapacity = 16;
     private int _capacity;
+    private LsHeights _inlineRefHeights;
+    private LsHeights _inlinePresHeights;
 
     internal LoLine(LoContext context)
     {
@@ -1832,6 +2228,26 @@ internal sealed class LoLine
 
     internal int NumChars { get; set; }
 
+    internal void RecordInlineObjectHeights(LsHeights refH, LsHeights presH)
+    {
+        _inlineRefHeights.dvAscent = Math.Max(_inlineRefHeights.dvAscent, refH.dvAscent);
+        _inlineRefHeights.dvDescent = Math.Max(_inlineRefHeights.dvDescent, refH.dvDescent);
+        _inlineRefHeights.dvMultiLineHeight = Math.Max(_inlineRefHeights.dvMultiLineHeight, refH.dvMultiLineHeight);
+        _inlinePresHeights.dvAscent = Math.Max(_inlinePresHeights.dvAscent, presH.dvAscent);
+        _inlinePresHeights.dvDescent = Math.Max(_inlinePresHeights.dvDescent, presH.dvDescent);
+        _inlinePresHeights.dvMultiLineHeight = Math.Max(_inlinePresHeights.dvMultiLineHeight, presH.dvMultiLineHeight);
+    }
+
+    internal void MergeInlineObjectHeights(ref LsLInfo info)
+    {
+        info.dvrAscent = Math.Max(info.dvrAscent, _inlineRefHeights.dvAscent);
+        info.dvrDescent = Math.Max(info.dvrDescent, _inlineRefHeights.dvDescent);
+        info.dvrMultiLineHeight = Math.Max(info.dvrMultiLineHeight, _inlineRefHeights.dvMultiLineHeight);
+        info.dvpAscent = Math.Max(info.dvpAscent, _inlinePresHeights.dvAscent);
+        info.dvpDescent = Math.Max(info.dvpDescent, _inlinePresHeights.dvDescent);
+        info.dvpMultiLineHeight = Math.Max(info.dvpMultiLineHeight, _inlinePresHeights.dvMultiLineHeight);
+    }
+
     internal int EnsureCapacity(int required)
     {
         if (required <= _capacity)
@@ -1850,9 +2266,9 @@ internal sealed class LoLine
         return _capacity;
     }
 
-    internal void AppendRun(int startCp, IntPtr run, int length, int width, bool isObject = false)
+    internal void AppendRun(int startCp, IntPtr run, int length, int width, bool isObject = false, LsChpOptions flags = 0)
     {
-        Runs.Add(new RunInfo(startCp, run, length, width, isObject));
+        Runs.Add(new RunInfo(startCp, run, length, width, isObject, flags));
     }
 
     /// <summary>Paragraph text flow (pap.lstflow), used when driving draw callbacks.</summary>
@@ -1867,13 +2283,14 @@ internal sealed class LoLine
 
 internal readonly struct RunInfo
 {
-    internal RunInfo(int startCp, IntPtr run, int length, int width, bool isObject = false)
+    internal RunInfo(int startCp, IntPtr run, int length, int width, bool isObject = false, LsChpOptions flags = 0)
     {
         StartCp = startCp;
         Run = run;
         Length = length;
         Width = width;
         IsObject = isObject;
+        Flags = flags;
     }
 
     internal int StartCp { get; }
@@ -1886,6 +2303,8 @@ internal readonly struct RunInfo
 
     /// <summary>True when this run is an inline object (LsChp.idObj == InlineObject).</summary>
     internal bool IsObject { get; }
+
+    internal LsChpOptions Flags { get; }
 }
 
 /// <summary>One fetched run chunk of the measured paragraph (candidate-line construction).</summary>

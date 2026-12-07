@@ -269,4 +269,92 @@ public sealed class LoCreateLineTests
             _ = LoExports.LoDestroyContext(ploc);
         }
     }
+
+    [Fact]
+    public void CreateLine_MinMaxFlag_ComputesWidestUnbreakableWord()
+    {
+        // "Hi Supercalifragilistic ok": words of width 20, 180, 20.
+        var source = new FakeTextSource("Hi Supercalifragil ok", ch => ch == ' ' ? 5 : 10, BreakingPap(), LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            LsErr err = LoExports.LoCreateLine(
+                ploc, 0, 0, 1000, 0x00000008 /* LineFlags.MinMax */, IntPtr.Zero,
+                out LsLInfo info, out IntPtr ploline, out _, out LsLineWidths widths);
+            Assert.Equal(LsErr.None, err);
+            Assert.Equal(1, info.fFirstLineInPara);
+            Assert.Equal(20 + 5 + 150 + 5 + 20, widths.upLimLine);
+            Assert.Equal(150, widths.upMinLimLine); // "Supercalifragil" = 15 * 10
+            Assert.Equal(150, widths.upMinStartTrailing);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+    }
+
+    [Fact]
+    public void CreateLine_HonorsCcpLim_AndSetsForcedBreakWithoutSplittingSurrogates()
+    {
+        // 1. ccpLim caps line length to 5 chars out of 11.
+        var source = new FakeTextSource("Hello World", _ => 10, BreakingPap(), LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc, 0, 5, 500, 0, IntPtr.Zero,
+                out LsLInfo info, out IntPtr ploline, out _, out LsLineWidths widths));
+            Assert.Equal(5, info.cpLimToContinue);
+            Assert.Equal(50, widths.upLimLine);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+
+        // 2. Emergency break on "AA" + U+1F600 (2 UTF-16 code units): width 10 per code unit,
+        // column 25 -> 3rd unit exceeds 25, emergency wrap must NOT leave an orphan high surrogate.
+        string emoji = "AA\U0001F600Z";
+        var emojiSource = new FakeTextSource(emoji, _ => 10, BreakingPap(), LineProps());
+        IntPtr ploc2 = CreateContext(emojiSource);
+        try
+        {
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc2, 0, 0, 25, 0, IntPtr.Zero,
+                out LsLInfo info, out IntPtr ploline, out _, out _));
+            Assert.Equal(1, info.fForcedBreak);
+            // Must break at cp 2 ("AA"), NEVER at cp 3 (between high and low surrogate).
+            Assert.Equal(2, info.cpLimToContinue);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc2);
+        }
+    }
+
+    [Fact]
+    public unsafe void CreateLine_LoSetTabs_AdvancesTabToNextStop()
+    {
+        // "A\tB": 'A'=10, tab stop at 80 -> '\t' advances 70, 'B'=10 -> total 90.
+        var source = new FakeTextSource("A\tB", _ => 10, BreakingPap(), LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            LsTbd tabStop = new() { lskt = LsKTab.lsktLeft, ur = 80 };
+            Assert.Equal(LsErr.None, LoExports.LoSetTabs(ploc, 40, 1, &tabStop));
+
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc, 0, 0, 500, 0, IntPtr.Zero,
+                out _, out IntPtr ploline, out _, out LsLineWidths widths));
+            Assert.Equal(90, widths.upLimLine);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+    }
 }
