@@ -12,6 +12,7 @@ internal sealed class GpuTexture(
     ImageHandle image,
     ImageViewHandle view,
     DeviceMemoryHandle memory,
+    DescriptorPoolHandle descriptorPool,
     DescriptorSetHandle descriptorSet) : IGpuTexture
 {
     public TextureHandle Handle { get; } = handle;
@@ -25,6 +26,8 @@ internal sealed class GpuTexture(
     internal ImageViewHandle View { get; } = view;
 
     internal DeviceMemoryHandle Memory { get; } = memory;
+
+    internal DescriptorPoolHandle DescriptorPool { get; } = descriptorPool;
 
     internal DescriptorSetHandle DescriptorSet { get; } = descriptorSet;
 

@@ -149,7 +149,7 @@ public sealed class VulkanDevice : IDisposable
         PhysicalDevice = PickPhysicalDevice(physicalDevices, (uint)deviceCount, out string deviceName, out bool isCpu, out uint apiVersion);
         DeviceName = deviceName;
         IsCpuDevice = isCpu;
-        SupportsDynamicRendering = Instance.ApiVersion >= VkApi.VulkanApi13 && apiVersion >= VkApi.VulkanApi13;
+        SupportsDynamicRendering = QueryDynamicRenderingSupport(apiVersion);
 
         QueueFamilyIndex = PickQueueFamily();
         string[] deviceExtensions = BuildDeviceExtensions();
@@ -256,6 +256,26 @@ public sealed class VulkanDevice : IDisposable
             _ => 0
         };
         return score;
+    }
+
+    private unsafe bool QueryDynamicRenderingSupport(uint deviceApiVersion)
+    {
+        if (Instance.ApiVersion < VkApi.VulkanApi13 || deviceApiVersion < VkApi.VulkanApi13)
+        {
+            return false;
+        }
+
+        var dynamicRendering = new PhysicalDeviceDynamicRenderingFeatures
+        {
+            SType = StructureType.PhysicalDeviceDynamicRenderingFeatures
+        };
+        var features2 = new PhysicalDeviceFeatures2
+        {
+            SType = StructureType.PhysicalDeviceFeatures2,
+            PNext = &dynamicRendering
+        };
+        Api.GetPhysicalDeviceFeatures2(PhysicalDevice, &features2);
+        return dynamicRendering.DynamicRendering != 0;
     }
 
     private unsafe uint PickQueueFamily()

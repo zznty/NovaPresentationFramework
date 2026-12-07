@@ -288,6 +288,49 @@ public sealed class VulkanTests
         Assert.Equal(CompositeAlphaFlagsKHR.PreMultipliedBit, SurfacePresenter.PickCompositeAlpha(noOpaque, prefersTransparentComposite: false));
     }
 
+    [Fact]
+    public void CreateAndDestroyTextures_ReusesDescriptorSetsWithoutLeakingPools()
+    {
+        using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
+        using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(32, 32));
+        var presenterBase = Assert.IsAssignableFrom<VulkanPresenterBase>(presenter);
+
+        byte[] px = new byte[4 * 4 * 4];
+        for (int i = 0; i < 200; i++)
+        {
+            IGpuTexture tex = presenter.CreateTexture(new TextureUpload(new PixelSize(4, 4), PixelFormat.Rgba8Unorm, px, strideBytes: 16));
+            presenter.DestroyTexture(tex.Handle);
+        }
+
+        Assert.Equal(1, presenterBase.DescriptorPoolCount);
+    }
+
+    [Fact]
+    public void CreateTexture_InvalidStride_ThrowsArgumentException()
+    {
+        using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
+        using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(32, 32));
+
+        byte[] px = new byte[64];
+        // Stride 8 < width(4) * bpp(4) = 16.
+        _ = Assert.Throws<ArgumentException>(() =>
+            presenter.CreateTexture(new TextureUpload(new PixelSize(4, 4), PixelFormat.Rgba8Unorm, px, strideBytes: 8)));
+        // Stride 18 is not a multiple of bpp(4).
+        _ = Assert.Throws<ArgumentException>(() =>
+            presenter.CreateTexture(new TextureUpload(new PixelSize(4, 4), PixelFormat.Rgba8Unorm, new byte[128], strideBytes: 18)));
+    }
+
+    [Fact]
+    public void ReadbackFormatSupport_AcceptsRgbaBgraAndRejectsNonFourByteFormats()
+    {
+        Assert.True(VulkanPresenterBase.IsReadbackFormatSupported(Format.R8G8B8A8Unorm));
+        Assert.True(VulkanPresenterBase.IsReadbackFormatSupported(Format.B8G8R8A8Unorm));
+        Assert.True(VulkanPresenterBase.IsReadbackFormatSupported(Format.R8G8B8A8Srgb));
+        Assert.True(VulkanPresenterBase.IsReadbackFormatSupported(Format.B8G8R8A8Srgb));
+        Assert.False(VulkanPresenterBase.IsReadbackFormatSupported(Format.R16G16B16A16Sfloat));
+        Assert.False(VulkanPresenterBase.IsReadbackFormatSupported(Format.A2B10G10R10UnormPack32));
+    }
+
     private static byte Channel(ReadOnlySpan<byte> pixels, int x, int y, int channel)
     {
         return pixels[(((y * 64) + x) * 4) + channel];

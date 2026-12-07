@@ -64,8 +64,21 @@ internal sealed class SurfacePresenter : VulkanPresenterBase
                 continue;
             }
 
+            if (result == Result.ErrorSurfaceLostKHR)
+            {
+                RecreateSurfaceAndSwapchain();
+                continue;
+            }
+
+            if (result == Result.ErrorDeviceLost)
+            {
+                MarkDeviceLost();
+                return 0;
+            }
+
             if (result == Result.SuboptimalKHR)
             {
+                _swapchainDirty = true;
                 return imageIndex;
             }
 
@@ -119,7 +132,32 @@ internal sealed class SurfacePresenter : VulkanPresenterBase
             return;
         }
 
+        if (result == Result.ErrorSurfaceLostKHR)
+        {
+            RecreateSurfaceAndSwapchain();
+            return;
+        }
+
+        if (result == Result.ErrorDeviceLost)
+        {
+            MarkDeviceLost();
+            return;
+        }
+
         VkApi.Check(result, nameof(Vk.QueuePresentKHR));
+    }
+
+    private unsafe void RecreateSurfaceAndSwapchain()
+    {
+        DestroySwapchain();
+        if (_vkSurface != default)
+        {
+            Vk.DestroySurfaceKHR(Device.Instance.SilkInstance, _vkSurface, null);
+            _vkSurface = default;
+        }
+
+        CreateVulkanSurface();
+        CreateSwapchain();
     }
 
     private protected override void ResizeTarget(PixelSize newSize)

@@ -48,10 +48,22 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     private bool _readbackValid;
 
     private bool _colorTargetInitialized;
+    private bool _deviceLost;
     private bool _disposed;
 
     /// <summary>True when the swapchain images were created with transfer-source usage (required for window readback).</summary>
     internal bool ReadbackSupported { get; set; }
+
+    /// <summary>True once Vulkan reported VK_ERROR_DEVICE_LOST; subsequent Render calls become no-ops.</summary>
+    internal bool IsDeviceLost => _deviceLost;
+
+    /// <summary>Number of allocated Vulkan descriptor pools (diagnostic/test visibility).</summary>
+    internal int DescriptorPoolCount => _descriptorPools.Count;
+
+    private protected void MarkDeviceLost()
+    {
+        _deviceLost = true;
+    }
 
     private protected VulkanDevice Device { get; } = device;
 
@@ -131,18 +143,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     public unsafe IGpuTexture CreateTexture(TextureUpload upload)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (upload.Size.IsEmpty)
-        {
-            throw new ArgumentException("Texture size is empty.", nameof(upload));
-        }
-
-        int bytesPerPixel = BytesPerPixel(upload.Format);
-        long rowBytes = (long)upload.Size.Width * bytesPerPixel;
-        long minimumBytes = (((long)upload.Size.Height - 1) * upload.StrideBytes) + rowBytes;
-        if (upload.Pixels.Length < minimumBytes)
-        {
-            throw new ArgumentException("The pixel buffer is smaller than the texture size and stride require.", nameof(upload));
-        }
+        ValidateTextureUpload(upload);
 
         Format format = ToVulkanFormat(upload.Format);
         ImageHandle image = CreateImage((uint)upload.Size.Width, (uint)upload.Size.Height, format, ImageUsageFlags.SampledBit | ImageUsageFlags.TransferDstBit);
@@ -163,10 +164,10 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         }
 
         ImageViewHandle view = CreateImageView(image, format);
-        DescriptorSetHandle descriptorSet = AllocateDescriptorSet();
+        DescriptorSetHandle descriptorSet = AllocateDescriptorSet(out DescriptorPoolHandle descriptorPool);
         UpdateDescriptorSet(descriptorSet, view);
 
-        var texture = new GpuTexture(this, new TextureHandle(_nextTextureHandle++), upload.Size, upload.Format, image, view, memory, descriptorSet);
+        var texture = new GpuTexture(this, new TextureHandle(_nextTextureHandle++), upload.Size, upload.Format, image, view, memory, descriptorPool, descriptorSet);
         bool uploaded = false;
         try
         {
@@ -177,6 +178,8 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         {
             if (!uploaded)
             {
+                DescriptorSetHandle set = descriptorSet;
+                _ = Vk.FreeDescriptorSets(Device.Device, descriptorPool, 1, &set);
                 Vk.DestroyImageView(Device.Device, view, null);
                 Vk.FreeMemory(Device.Device, memory, null);
                 Vk.DestroyImage(Device.Device, image, null);
@@ -185,6 +188,29 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
 
         _textures.Add(texture.Handle.Value, texture);
         return texture;
+    }
+
+    private static void ValidateTextureUpload(TextureUpload upload)
+    {
+        if (upload.Size.IsEmpty)
+        {
+            throw new ArgumentException("Texture size is empty.", nameof(upload));
+        }
+
+        int bytesPerPixel = BytesPerPixel(upload.Format);
+        long rowBytes = checked((long)upload.Size.Width * bytesPerPixel);
+        if (upload.StrideBytes < rowBytes || (upload.StrideBytes % bytesPerPixel) != 0)
+        {
+            throw new ArgumentException(
+                $"Texture stride ({upload.StrideBytes}) must be at least row byte width ({rowBytes}) and a multiple of bytes-per-pixel ({bytesPerPixel}).",
+                nameof(upload));
+        }
+
+        long minimumBytes = checked((((long)upload.Size.Height - 1) * upload.StrideBytes) + rowBytes);
+        if (upload.Pixels.Length < minimumBytes)
+        {
+            throw new ArgumentException("The pixel buffer is smaller than the texture size and stride require.", nameof(upload));
+        }
     }
 
     public void UpdateTexture(TextureHandle texture, int destinationX, int destinationY, TextureUpload upload)
@@ -213,13 +239,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
             throw new ArgumentOutOfRangeException(nameof(destinationX), "Upload rectangle is outside the texture.");
         }
 
-        int bytesPerPixel = BytesPerPixel(upload.Format);
-        long rowBytes = (long)upload.Size.Width * bytesPerPixel;
-        long minimumBytes = (((long)upload.Size.Height - 1) * upload.StrideBytes) + rowBytes;
-        if (upload.Pixels.Length < minimumBytes)
-        {
-            throw new ArgumentException("The pixel buffer is smaller than the texture size and stride require.", nameof(upload));
-        }
+        ValidateTextureUpload(upload);
 
         UploadTexturePixels(existing, upload, destinationX, destinationY, ImageLayout.ShaderReadOnlyOptimal);
     }
@@ -258,9 +278,21 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(record);
+        if (_deviceLost)
+        {
+            return;
+        }
+
         var queue = new RecordQueue();
         record(queue);
-        RenderQueue(queue);
+        try
+        {
+            RenderQueue(queue);
+        }
+        catch (VulkanException ex) when (ex.Result == (int)Result.ErrorDeviceLost)
+        {
+            _deviceLost = true;
+        }
     }
 
     public unsafe ReadOnlyMemory<byte> ReadbackRgba()
@@ -324,6 +356,11 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         if (!ReadbackSupported)
         {
             throw new VulkanException("The window surface does not support transfer-source swapchain image usage, so window-presenter readback is unavailable.");
+        }
+
+        if (!IsReadbackFormatSupported(ColorFormat))
+        {
+            throw new NotSupportedException($"Window-presenter readback is not supported for swapchain format {ColorFormat}.");
         }
 
         _readbackEnabled = true;
@@ -478,6 +515,12 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
             return;
         }
 
+        if (texture.DescriptorSet != default && texture.DescriptorPool != default)
+        {
+            DescriptorSetHandle set = texture.DescriptorSet;
+            _ = Vk.FreeDescriptorSets(Device.Device, texture.DescriptorPool, 1, &set);
+        }
+
         if (texture.View != default)
         {
             Vk.DestroyImageView(Device.Device, texture.View, null);
@@ -497,6 +540,10 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     private unsafe void RenderQueue(RecordQueue queue)
     {
         uint imageIndex = AcquireImage();
+        if (_deviceLost)
+        {
+            return;
+        }
         ImageHandle colorImage = GetColorImage(imageIndex);
         ImageViewHandle colorView = GetColorView(imageIndex);
 
@@ -1040,7 +1087,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         int bytesPerPixel = BytesPerPixel(upload.Format);
         uint width = (uint)upload.Size.Width;
         uint height = (uint)upload.Size.Height;
-        ulong bufferSize = (ulong)upload.StrideBytes * height;
+        ulong bufferSize = checked((ulong)upload.StrideBytes * height);
         uint bufferRowLength = upload.StrideBytes == width * bytesPerPixel ? 0u : (uint)(upload.StrideBytes / bytesPerPixel);
         BufferHandle buffer = CreateBuffer(
             bufferSize,
@@ -1239,7 +1286,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         var poolInfo = new DescriptorPoolCreateInfo
         {
             SType = StructureType.DescriptorPoolCreateInfo,
-            Flags = DescriptorPoolCreateFlags.None,
+            Flags = DescriptorPoolCreateFlags.FreeDescriptorSetBit,
             MaxSets = DescriptorSetsPerPool,
             PoolSizeCount = 1,
             PPoolSizes = &poolSize
@@ -1250,7 +1297,7 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         _descriptorPools.Add(pool);
     }
 
-    private unsafe DescriptorSetHandle AllocateDescriptorSet()
+    private unsafe DescriptorSetHandle AllocateDescriptorSet(out DescriptorPoolHandle allocatedPool)
     {
         DescriptorSetLayoutHandle setLayout = _descriptorSetLayout;
         var allocateInfo = new DescriptorSetAllocateInfo
@@ -1262,14 +1309,40 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
         };
         DescriptorSetHandle set;
         Result result = Vk.AllocateDescriptorSets(Device.Device, &allocateInfo, &set);
-        if (result == Result.ErrorOutOfPoolMemory)
+        if (result == Result.Success)
         {
+            allocatedPool = _descriptorPool;
+            return set;
+        }
+
+        if (result is Result.ErrorOutOfPoolMemory or Result.ErrorFragmentedPool)
+        {
+            // Try any previously-created pool that had descriptor sets freed before creating a new one.
+            for (int i = 0; i < _descriptorPools.Count; i++)
+            {
+                DescriptorPoolHandle candidate = _descriptorPools[i];
+                if (candidate == _descriptorPool)
+                {
+                    continue;
+                }
+
+                allocateInfo.DescriptorPool = candidate;
+                result = Vk.AllocateDescriptorSets(Device.Device, &allocateInfo, &set);
+                if (result == Result.Success)
+                {
+                    _descriptorPool = candidate;
+                    allocatedPool = candidate;
+                    return set;
+                }
+            }
+
             CreateDescriptorPool();
             allocateInfo.DescriptorPool = _descriptorPool;
             result = Vk.AllocateDescriptorSets(Device.Device, &allocateInfo, &set);
         }
 
         VkApi.Check(result, nameof(Vk.AllocateDescriptorSets));
+        allocatedPool = _descriptorPool;
         return set;
     }
 
@@ -1681,14 +1754,19 @@ internal abstract class VulkanPresenterBase(VulkanDevice device, PixelSize size)
     /// <c>R8G8B8A8Unorm</c> and needs no conversion; the swapchain is
     /// typically <c>B8G8R8A8Unorm</c>, whose raw bytes are B,G,R,A.
     /// </summary>
+    internal static bool IsReadbackFormatSupported(Format format)
+    {
+        return format is Format.R8G8B8A8Unorm or Format.R8G8B8A8Srgb or Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb;
+    }
+
     private static void NormalizeByteOrder(byte[] pixels, Format format)
     {
-        if (format == Format.R8G8B8A8Unorm)
+        if (format is Format.R8G8B8A8Unorm or Format.R8G8B8A8Srgb)
         {
             return;
         }
 
-        if (format != Format.B8G8R8A8Unorm)
+        if (format is not (Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb))
         {
             throw new NotSupportedException($"Readback byte order is not defined for swapchain format {format}.");
         }
