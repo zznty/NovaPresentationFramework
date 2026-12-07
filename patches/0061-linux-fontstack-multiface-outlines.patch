@@ -1,0 +1,399 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
+index 8d955d9..26b7926 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs
+@@ -1253,7 +1253,51 @@
+ 
+             if (!OperatingSystem.IsWindows())
+             {
+-                throw new PlatformNotSupportedException("Glyph outline extraction is not yet implemented on this host.");
++                MS.Internal.Text.TextInterface.FontFace fontFaceDWrite = _font.GetFontFace();
++                try
++                {
++                    IReadOnlyList<Nova.FreeType.GlyphOutlineCommand> cmds =
++                        fontFaceDWrite.Native.ExtractOutline(glyphIndex, renderingEmSize);
++                    var pathGeometry = new PathGeometry { FillRule = FillRule.Nonzero };
++                    PathFigure currentFigure = null;
++                    foreach (Nova.FreeType.GlyphOutlineCommand cmd in cmds)
++                    {
++                        switch (cmd.Kind)
++                        {
++                            case Nova.FreeType.GlyphOutlineCommandKind.MoveTo:
++                                currentFigure = new PathFigure(new Point(cmd.P0.X, cmd.P0.Y), [], closed: true);
++                                pathGeometry.Figures.Add(currentFigure);
++                                break;
++                            case Nova.FreeType.GlyphOutlineCommandKind.LineTo:
++                                currentFigure?.Segments.Add(new LineSegment(new Point(cmd.P0.X, cmd.P0.Y), isStroked: true));
++                                break;
++                            case Nova.FreeType.GlyphOutlineCommandKind.QuadTo:
++                                currentFigure?.Segments.Add(new QuadraticBezierSegment(
++                                    new Point(cmd.P0.X, cmd.P0.Y),
++                                    new Point(cmd.P1.X, cmd.P1.Y),
++                                    isStroked: true));
++                                break;
++                            case Nova.FreeType.GlyphOutlineCommandKind.CubicTo:
++                                currentFigure?.Segments.Add(new BezierSegment(
++                                    new Point(cmd.P0.X, cmd.P0.Y),
++                                    new Point(cmd.P1.X, cmd.P1.Y),
++                                    new Point(cmd.P2.X, cmd.P2.Y),
++                                    isStroked: true));
++                                break;
++                        }
++                    }
++
++                    if (sideways)
++                    {
++                        pathGeometry.Transform = new RotateTransform(-90);
++                    }
++
++                    return pathGeometry;
++                }
++                finally
++                {
++                    fontFaceDWrite.Release();
++                }
+             }
+ 
+             unsafe
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+index a878d71..17a1e4d 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+@@ -127,11 +127,14 @@
+ 
+     internal sealed class FontFamily : FontList
+     {
+-        internal FontFamily(string ordinalName, FontMetrics metrics)
++        private readonly Factory _factory;
++
++        internal FontFamily(string ordinalName, FontMetrics metrics, Factory factory = null)
+         {
+             OrdinalName = ordinalName;
+             FamilyNames = new LocalizedStrings(ordinalName);
+             Metrics = metrics;
++            _factory = factory;
+         }
+ 
+         internal LocalizedStrings FamilyNames { get; }
+@@ -151,15 +154,57 @@
+             return Metrics;
+         }
+ 
++        private void EnsureStyleLoaded(FontWeight weight, FontStretch stretch, FontStyle style)
++        {
++            if (_factory is null || string.IsNullOrEmpty(OrdinalName))
++            {
++                return;
++            }
++
++            foreach (Font existing in this)
++            {
++                if (existing.Weight == weight && existing.Style == style)
++                {
++                    return;
++                }
++            }
++
++            try
++            {
++                int fcWeight = Font.FromWeight(weight);
++                int fcSlant = Font.FromStyle(style);
++                int fcWidth = Font.FromStretch(stretch);
++                FontMatch match = _factory.FontConfig.Match(new FontQuery(OrdinalName, fcWeight, fcSlant, fcWidth));
++                foreach (Font existing in this)
++                {
++                    if (string.Equals(existing.MatchPath, match.FilePath, StringComparison.OrdinalIgnoreCase) &&
++                        existing.MatchFaceIndex == match.FaceIndex)
++                    {
++                        return;
++                    }
++                }
++
++                Nova.FreeType.FontFace native = _factory.FreeType.OpenFace(match.FilePath, match.FaceIndex);
++                Add(new Font(_factory, this, match, native));
++            }
++            catch (FontConfigException)
++            {
++            }
++            catch (FreeTypeException)
++            {
++            }
++        }
++
+         internal Font GetFirstMatchingFont(FontWeight weight, FontStretch stretch, FontStyle style)
+         {
++            EnsureStyleLoaded(weight, stretch, style);
+             Font best = null;
+             int bestScore = int.MaxValue;
+             foreach (Font font in this)
+             {
+                 int score = Math.Abs((int)font.Weight - (int)weight)
+-                    + Math.Abs((int)font.Stretch - (int)stretch)
+-                    + Math.Abs((int)font.Style - (int)style);
++                    + Math.Abs((int)font.Stretch - (int)stretch) * 10
++                    + Math.Abs((int)font.Style - (int)style) * 200;
+                 if (score < bestScore)
+                 {
+                     bestScore = score;
+@@ -172,8 +217,23 @@
+ 
+         internal FontList GetMatchingFonts(FontWeight weight, FontStretch stretch, FontStyle style)
+         {
++            EnsureStyleLoaded(weight, stretch, style);
++            var ranked = new List<(Font Font, int Score)>();
++            foreach (Font font in this)
++            {
++                int score = Math.Abs((int)font.Weight - (int)weight)
++                    + Math.Abs((int)font.Stretch - (int)stretch) * 10
++                    + Math.Abs((int)font.Style - (int)style) * 200;
++                ranked.Add((font, score));
++            }
++
++            ranked.Sort(static (a, b) => a.Score.CompareTo(b.Score));
+             var list = new FontList { FontsCollection = FontsCollection };
+-            list.Add(GetFirstMatchingFont(weight, stretch, style));
++            foreach ((Font font, _) in ranked)
++            {
++                list.Add(font);
++            }
++
+             return list;
+         }
+     }
+@@ -195,9 +255,13 @@
+             Stretch = ToStretch(match.Width);
+             Style = ToStyle(match.Slant);
+             FaceNames = new LocalizedStrings(native.StyleName.Length > 0 ? native.StyleName : "Regular");
+-            Metrics = FontFace.ToFontMetrics(native.Metrics);
++            Metrics = FontFace.ToFontMetrics(native);
+         }
+ 
++        internal string MatchPath => _match.FilePath;
++
++        internal int MatchFaceIndex => _match.FaceIndex;
++
+         internal FontFamily Family { get; }
+ 
+         internal FontWeight Weight { get; }
+@@ -256,48 +320,64 @@
+ 
+         internal static FontWeight ToWeight(int fontConfigWeight)
+         {
+-            int dwrite = fontConfigWeight * 5;
+-            if (dwrite < 150)
+-            {
+-                return FontWeight.Thin;
+-            }
+-
+-            if (dwrite < 250)
+-            {
+-                return FontWeight.ExtraLight;
+-            }
+-
+-            if (dwrite < 350)
+-            {
+-                return FontWeight.Light;
+-            }
+-
+-            if (dwrite < 450)
+-            {
+-                return FontWeight.Normal;
+-            }
+-
+-            if (dwrite < 550)
+-            {
+-                return FontWeight.Medium;
+-            }
++            // FontConfig FC_WEIGHT_* values (fontconfig.h):
++            // Thin=0, ExtraLight=40, Light=50, Regular=80, Medium=100,
++            // SemiBold=180, Bold=200, ExtraBold=205, Black=210.
++            return fontConfigWeight switch
++            {
++                <= 20 => FontWeight.Thin,
++                <= 45 => FontWeight.ExtraLight,
++                <= 65 => FontWeight.Light,
++                <= 90 => FontWeight.Normal,
++                <= 140 => FontWeight.Medium,
++                <= 190 => FontWeight.SemiBOLD,
++                <= 202 => FontWeight.Bold,
++                <= 208 => FontWeight.ExtraBold,
++                _ => FontWeight.Black
++            };
++        }
+ 
+-            if (dwrite < 650)
++        internal static int FromWeight(FontWeight weight)
++        {
++            int w = (int)weight;
++            return w switch
+             {
+-                return FontWeight.SemiBOLD;
+-            }
++                <= 150 => 0,   // FC_WEIGHT_THIN
++                <= 250 => 40,  // FC_WEIGHT_EXTRALIGHT
++                <= 350 => 50,  // FC_WEIGHT_LIGHT
++                <= 450 => 80,  // FC_WEIGHT_REGULAR
++                <= 550 => 100, // FC_WEIGHT_MEDIUM
++                <= 650 => 180, // FC_WEIGHT_SEMIBOLD
++                <= 750 => 200, // FC_WEIGHT_BOLD
++                <= 850 => 205, // FC_WEIGHT_EXTRABOLD
++                _ => 210       // FC_WEIGHT_BLACK
++            };
++        }
+ 
+-            if (dwrite < 750)
++        internal static int FromStyle(FontStyle style)
++        {
++            return style switch
+             {
+-                return FontWeight.Bold;
+-            }
++                FontStyle.Italic => 100,  // FC_SLANT_ITALIC
++                FontStyle.Oblique => 110, // FC_SLANT_OBLIQUE
++                _ => 0                    // FC_SLANT_ROMAN
++            };
++        }
+ 
+-            if (dwrite < 850)
++        internal static int FromStretch(FontStretch stretch)
++        {
++            return stretch switch
+             {
+-                return FontWeight.ExtraBold;
+-            }
+-
+-            return FontWeight.Black;
++                FontStretch.UltraCondensed => 50,
++                FontStretch.ExtraCondensed => 63,
++                FontStretch.Condensed => 75,
++                FontStretch.SemiCondensed => 87,
++                FontStretch.SemiExpanded => 113,
++                FontStretch.Expanded => 125,
++                FontStretch.ExtraExpanded => 150,
++                FontStretch.UltraExpanded => 200,
++                _ => 100
++            };
+         }
+ 
+         internal static FontStretch ToStretch(int fontConfigWidth)
+@@ -439,6 +519,25 @@
+             }
+         }
+ 
++        internal static FontMetrics ToFontMetrics(Nova.FreeType.FontFace native)
++        {
++            FontFaceMetrics metrics = native.Metrics;
++            ushort units = (ushort)Math.Clamp(metrics.UnitsPerEm, 1, ushort.MaxValue);
++            return new FontMetrics
++            {
++                DesignUnitsPerEm = units,
++                Ascent = ToUShort(metrics.Ascent),
++                Descent = ToUShort(Math.Abs(metrics.Descent)),
++                LineGap = (short)Math.Clamp(metrics.LineGap, short.MinValue, short.MaxValue),
++                CapHeight = ToUShort(native.CapHeight),
++                XHeight = ToUShort(native.XHeight),
++                UnderlinePosition = ToShort(native.UnderlinePosition),
++                UnderlineThickness = (ushort)Math.Max(1, Math.Round(native.UnderlineThickness)),
++                StrikethroughPosition = ToShort(native.StrikethroughPosition),
++                StrikethroughThickness = (ushort)Math.Max(1, Math.Round(native.StrikethroughThickness))
++            };
++        }
++
+         internal static FontMetrics ToFontMetrics(FontFaceMetrics metrics)
+         {
+             ushort units = (ushort)Math.Clamp(metrics.UnitsPerEm, 1, ushort.MaxValue);
+@@ -666,8 +765,8 @@
+                 {
+                     FontMatch match = factory.FontConfig.Match(new FontQuery(familyName));
+                     Nova.FreeType.FontFace native = factory.FreeType.OpenFace(match.FilePath, match.FaceIndex);
+-                    FontMetrics metrics = FontFace.ToFontMetrics(native.Metrics);
+-                    var family = new FontFamily(familyName, metrics) { FontsCollection = collection };
++                    FontMetrics metrics = FontFace.ToFontMetrics(native);
++                    var family = new FontFamily(familyName, metrics, factory) { FontsCollection = collection };
+                     family.Add(new Font(factory, family, match, native));
+                     collection.AddFamily(family);
+                 }
+@@ -766,7 +865,7 @@
+             {
+                 FontMatch match = _factory.FontConfig.Match(new FontQuery(familyName));
+                 Nova.FreeType.FontFace native = _factory.FreeType.OpenFace(match.FilePath, match.FaceIndex);
+-                var family = new FontFamily(familyName, FontFace.ToFontMetrics(native.Metrics))
++                var family = new FontFamily(familyName, FontFace.ToFontMetrics(native), _factory)
+                 {
+                     FontsCollection = this
+                 };
+@@ -1046,6 +1145,64 @@
+             }
+         }
+ 
++        private static string DetectScriptTag(string text)
++        {
++            foreach (char ch in text)
++            {
++                if (ch is >= '\u0600' and <= '\u06FF' or >= '\u0750' and <= '\u077F' or >= '\uFB50' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFF')
++                {
++                    return "Arab";
++                }
++
++                if (ch is >= '\u0590' and <= '\u05FF')
++                {
++                    return "Hebr";
++                }
++
++                if (ch is >= '\u0400' and <= '\u04FF' or >= '\u0500' and <= '\u052F')
++                {
++                    return "Cyrl";
++                }
++
++                if (ch is >= '\u0370' and <= '\u03FF')
++                {
++                    return "Grek";
++                }
++
++                if (ch is >= '\u0900' and <= '\u097F')
++                {
++                    return "Deva";
++                }
++
++                if (ch is >= '\u0E00' and <= '\u0E7F')
++                {
++                    return "Thai";
++                }
++
++                if (ch is >= '\u3040' and <= '\u309F')
++                {
++                    return "Hira";
++                }
++
++                if (ch is >= '\u30A0' and <= '\u30FF')
++                {
++                    return "Kana";
++                }
++
++                if (ch is >= '\uAC00' and <= '\uD7AF' or >= '\u1100' and <= '\u11FF')
++                {
++                    return "Hang";
++                }
++
++                if (ch is >= '\u4E00' and <= '\u9FFF' or >= '\u3400' and <= '\u4DBF')
++                {
++                    return "Hani";
++                }
++            }
++
++            return "Latn";
++        }
++
+         private static unsafe void Shape(
+             char* textString,
+             uint textLength,
+@@ -1065,7 +1222,8 @@
+             native.SetPixelSize(fontEmSize > 0 ? fontEmSize : 16);
+             using var shaper = new HarfBuzzShaper(native);
+             string language = cultureInfo?.TwoLetterISOLanguageName ?? "en";
+-            var options = new ShapeOptions(language, "Latn", isRightToLeft);
++            string script = DetectScriptTag(text);
++            var options = new ShapeOptions(language, script, isRightToLeft);
+             Span<ShapedGlyph> shaped = text.Length <= 1024
+                 ? stackalloc ShapedGlyph[1024]
+                 : new ShapedGlyph[text.Length * 2];

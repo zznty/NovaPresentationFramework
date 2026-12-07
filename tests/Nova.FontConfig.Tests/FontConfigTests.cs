@@ -120,4 +120,13 @@ public sealed class FontConfigTests
         FontMatch match = library.Match(new FontQuery("NonExistentNovaFamily12345, DejaVu Sans"));
         Assert.Equal("DejaVu Sans", match.Family);
     }
+
+    [Fact]
+    public void MatchAll_ReturnsOrderedFallbackChain()
+    {
+        using FontConfigLibrary library = new();
+        IReadOnlyList<FontMatch> matches = library.MatchAll(new FontQuery("sans-serif"), maxResults: 8);
+        Assert.NotEmpty(matches);
+        Assert.All(matches, m => Assert.True(File.Exists(m.FilePath)));
+    }
 }

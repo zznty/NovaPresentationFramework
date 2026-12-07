@@ -216,6 +216,105 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns the ordered FontConfig fallback chain (<c>FcFontSort</c>) for
+    /// <paramref name="query"/>, up to <paramref name="maxResults"/> unique faces.
+    /// </summary>
+    public IReadOnlyList<FontMatch> MatchAll(FontQuery query, int maxResults = 16)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (maxResults <= 0)
+        {
+            return [];
+        }
+
+        IntPtr pattern = FcPatternCreate();
+        if (pattern == IntPtr.Zero)
+        {
+            throw new FontConfigException("failed to create a fontconfig pattern.");
+        }
+
+        IntPtr fontSet = IntPtr.Zero;
+        try
+        {
+            string[] parts = query.Family.Split(',');
+            int added = 0;
+            foreach (string rawPart in parts)
+            {
+                string trimmed = rawPart.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                using var family = NativeUtf8.FromString(MapSingleFamily(trimmed));
+                if (PatternAddString(pattern, FamilyObject, family.Pointer) == 0)
+                {
+                    throw new FontConfigException("failed to set the family on the pattern.");
+                }
+
+                added++;
+            }
+
+            if (added == 0)
+            {
+                using var family = NativeUtf8.FromString(MapSingleFamily(query.Family));
+                if (PatternAddString(pattern, FamilyObject, family.Pointer) == 0)
+                {
+                    throw new FontConfigException("failed to set the family on the pattern.");
+                }
+            }
+
+            if (PatternAddInteger(pattern, WeightObject, query.Weight) == 0 ||
+                PatternAddInteger(pattern, SlantObject, query.Slant) == 0 ||
+                PatternAddInteger(pattern, WidthObject, query.Width) == 0)
+            {
+                throw new FontConfigException("failed to set the style on the pattern.");
+            }
+
+            if (FcConfigSubstitute(IntPtr.Zero, pattern, FcMatchKind.Pattern) == 0)
+            {
+                throw new FontConfigException("fontconfig pattern substitution failed.");
+            }
+
+            FcDefaultSubstitute(pattern);
+            fontSet = FcFontSort(IntPtr.Zero, pattern, trim: 1, IntPtr.Zero, out FcResult result);
+            if (fontSet == IntPtr.Zero || result != FcResult.Match)
+            {
+                return [];
+            }
+
+            FcFontSetNative* set = (FcFontSetNative*)fontSet;
+            List<FontMatch> matches = [];
+            HashSet<(string Path, int Index)> seen = [];
+            for (int i = 0; i < set->NFont && matches.Count < maxResults; i++)
+            {
+                try
+                {
+                    FontMatch m = ReadMatch(set->Fonts[i], query.Family);
+                    if (seen.Add((m.FilePath, m.FaceIndex)))
+                    {
+                        matches.Add(m);
+                    }
+                }
+                catch (FontConfigException)
+                {
+                }
+            }
+
+            return matches;
+        }
+        finally
+        {
+            if (fontSet != IntPtr.Zero)
+            {
+                FcFontSetDestroy(fontSet);
+            }
+
+            FcPatternDestroy(pattern);
+        }
+    }
+
     public int ListFamilies(Span<string> destination)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -410,6 +509,10 @@ public sealed unsafe partial class FontConfigLibrary : IDisposable
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial IntPtr FcFontMatch(IntPtr config, IntPtr pattern, out FcResult result);
+
+    [LibraryImport(NativeLibrary)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial IntPtr FcFontSort(IntPtr config, IntPtr pattern, int trim, IntPtr charSetOut, out FcResult result);
 
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

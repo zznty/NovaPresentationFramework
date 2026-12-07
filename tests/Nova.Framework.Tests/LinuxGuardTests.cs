@@ -107,16 +107,29 @@ public sealed partial class WindowTextBlockTests
     }
 
     [Fact]
-    public void GlyphTypeface_GetGlyphOutline_OnLinux_ThrowsPlatformNotSupportedInsteadOfDllNotFound()
+    public void GlyphTypeface_GetGlyphOutline_OnLinux_ExtractsRealVectorOutline()
     {
         var typeface = new Typeface(new FontFamily("DejaVu Sans"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-        if (!typeface.TryGetGlyphTypeface(out GlyphTypeface? glyphTypeface) || glyphTypeface is null)
-        {
-            return;
-        }
+        Assert.True(typeface.TryGetGlyphTypeface(out GlyphTypeface? glyphTypeface));
+        Assert.NotNull(glyphTypeface);
 
-        ushort glyphIndex = glyphTypeface.CharacterToGlyphMap.TryGetValue('A', out ushort g) ? g : (ushort)0;
-        _ = Assert.Throws<PlatformNotSupportedException>(() => glyphTypeface.GetGlyphOutline(glyphIndex, 16.0, 16.0));
+        ushort glyphIndex = glyphTypeface!.CharacterToGlyphMap['A'];
+        System.Windows.Media.Geometry outline = glyphTypeface.GetGlyphOutline(glyphIndex, 32.0, 32.0);
+        Assert.False(outline.Bounds.IsEmpty);
+        Assert.True(outline.Bounds.Width > 5 && outline.Bounds.Height > 10,
+            $"expected real 'A' outline bounds at 32px, got {outline.Bounds}");
+    }
+
+    [Fact]
+    public void Typeface_BoldAndRegular_ResolveDistinctFontFaces()
+    {
+        var regular = new Typeface(new FontFamily("DejaVu Sans"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var bold = new Typeface(new FontFamily("DejaVu Sans"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+        Assert.True(regular.TryGetGlyphTypeface(out GlyphTypeface? regFace));
+        Assert.True(bold.TryGetGlyphTypeface(out GlyphTypeface? boldFace));
+        Assert.Equal(FontWeights.Normal, regFace!.Weight);
+        Assert.Equal(FontWeights.Bold, boldFace!.Weight);
+        Assert.NotEqual(regFace.FontUri, boldFace.FontUri);
     }
 
     private sealed class StubHwndHost : HwndHost

@@ -322,6 +322,11 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0061-linux-fontstack-multiface-outlines.patch` — Multi-face FontFamily style selection, accurate FC_WEIGHT mapping, SFNT metrics, script detection, and FreeType glyph outlines.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs`, generated against the intermediate state after 0060-linux-geometry-hittest.
+
 - `0060-linux-geometry-hittest.patch` — Exact managed fill and stroke hit-testing in Geometry.ContainsInternal via Nova.Geometry2D.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs`, generated against the intermediate state after 0059-linux-rendertargetbitmap.

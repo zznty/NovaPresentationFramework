@@ -15,6 +15,7 @@ public sealed class TextShaper : IDisposable
     private readonly FontConfigLibrary _fontConfig = new();
     private readonly FreeTypeLibrary _freeType = new();
     private readonly Dictionary<FontQuery, Typeface> _typefaces = [];
+    private readonly Dictionary<uint, HarfBuzzShaper> _shapers = [];
     private uint _nextFaceId = 1;
     private bool _disposed;
 
@@ -43,11 +44,16 @@ public sealed class TextShaper : IDisposable
         }
 
         typeface.Face.SetPixelSize(pixelSize);
-        using HarfBuzzShaper shaper = new(typeface.Face);
+        if (!_shapers.TryGetValue(typeface.FaceId, out HarfBuzzShaper? shaper))
+        {
+            shaper = new HarfBuzzShaper(typeface.Face);
+            _shapers.Add(typeface.FaceId, shaper);
+        }
 
-        Span<ShapedGlyph> shaped = text.Length <= StackShapeCapacity
+        int scratchCapacity = Math.Max(destination.Length, text.Length * 2);
+        Span<ShapedGlyph> shaped = scratchCapacity <= StackShapeCapacity
             ? stackalloc ShapedGlyph[StackShapeCapacity]
-            : new ShapedGlyph[text.Length];
+            : new ShapedGlyph[scratchCapacity];
 
         int count = shaper.Shape(text, options, shaped);
         int written = Math.Min(count, destination.Length);
@@ -74,6 +80,12 @@ public sealed class TextShaper : IDisposable
         }
 
         _disposed = true;
+        foreach (HarfBuzzShaper shaper in _shapers.Values)
+        {
+            shaper.Dispose();
+        }
+
+        _shapers.Clear();
         foreach (Typeface typeface in _typefaces.Values)
         {
             typeface.Dispose();

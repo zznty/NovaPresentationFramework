@@ -13,7 +13,13 @@ public sealed unsafe partial class FontFace : IDisposable
     private const int LoadNoScale = 0x1;
     private const int LoadNoBitmap = 0x8;
     private const int LoadRender = 0x4;
+    private const int LoadColor = 0x100000;
+    private const int PixelModeMono = 1;
     private const int PixelModeGray = 2;
+    private const int PixelModeBgra = 7;
+    private const uint Os2Tag = ('O' << 24) | ('S' << 16) | ('/' << 8) | '2';
+
+    private readonly Lock _faceLock = new();
 
     internal FontFace()
     {
@@ -58,21 +64,37 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public FontFaceMetrics Metrics { get; internal set; }
 
+    public double CapHeight { get; internal set; }
+
+    public double XHeight { get; internal set; }
+
+    public double UnderlinePosition { get; internal set; }
+
+    public double UnderlineThickness { get; internal set; }
+
+    public double StrikethroughPosition { get; internal set; }
+
+    public double StrikethroughThickness { get; internal set; }
+
     public uint GetGlyphIndex(uint codepoint)
     {
-        EnsureUsable();
-        return FT_Get_Char_Index(NativeFaceHandle, codepoint);
+        lock (_faceLock)
+        {
+            EnsureUsable();
+            return FT_Get_Char_Index(NativeFaceHandle, codepoint);
+        }
     }
 
     public GlyphMetrics GetDesignMetrics(uint glyphIndex)
     {
-        EnsureUsable();
-        if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadNoBitmap | LoadNoScale) != 0)
+        lock (_faceLock)
         {
-            throw new FreeTypeException($"failed to load design metrics for glyph {glyphIndex}.");
-        }
+            EnsureUsable();
+            if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadNoBitmap | LoadNoScale) != 0)
+            {
+                throw new FreeTypeException($"failed to load design metrics for glyph {glyphIndex}.");
+            }
 
-        {
             NativeFace* face = (NativeFace*)NativeFaceHandle;
             NativeGlyphMetrics metrics = face->Glyph->Metrics;
             double width = metrics.Width;
@@ -88,19 +110,28 @@ public sealed unsafe partial class FontFace : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pixelSize);
 
-        EnsureUsable();
-        uint pixelHeight = (uint)Math.Max(1, Math.Round(pixelSize, MidpointRounding.AwayFromZero));
-        if (FT_Set_Pixel_Sizes(NativeFaceHandle, 0, pixelHeight) != 0)
+        lock (_faceLock)
         {
-            throw new FreeTypeException("failed to set the face pixel size.");
-        }
+            EnsureUsable();
+            uint pixelHeight = (uint)Math.Max(1, Math.Round(pixelSize, MidpointRounding.AwayFromZero));
+            int loadFlags = LoadRender;
+            if (FT_Set_Pixel_Sizes(NativeFaceHandle, 0, pixelHeight) != 0)
+            {
+                // Fixed-size bitmap/color-emoji fonts reject FT_Set_Pixel_Sizes; select the
+                // first available strike and request color rendering.
+                if (FT_Select_Size(NativeFaceHandle, 0) != 0)
+                {
+                    throw new FreeTypeException("failed to set the face pixel size.");
+                }
 
-        if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadRender) != 0)
-        {
-            throw new FreeTypeException($"failed to rasterize glyph {glyphIndex}.");
-        }
+                loadFlags |= LoadColor;
+            }
 
-        {
+            if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, loadFlags) != 0)
+            {
+                throw new FreeTypeException($"failed to rasterize glyph {glyphIndex}.");
+            }
+
             NativeFace* face = (NativeFace*)NativeFaceHandle;
             NativeBitmap bitmap = face->Glyph->Bitmap;
             if (bitmap.Rows == 0 || bitmap.Width == 0)
@@ -109,37 +140,165 @@ public sealed unsafe partial class FontFace : IDisposable
                 return new GlyphBitmap(new PixelSize(0, 0), 0, 0, 0, []);
             }
 
-            if (bitmap.PixelMode != PixelModeGray || bitmap.Buffer == IntPtr.Zero)
+            if (bitmap.Buffer == IntPtr.Zero)
             {
-                throw new FreeTypeException($"glyph {glyphIndex} produced no gray bitmap.");
+                throw new FreeTypeException($"glyph {glyphIndex} produced an empty bitmap buffer.");
             }
 
-            long byteCount = bitmap.Rows * Math.Abs(bitmap.Pitch);
-            byte[] pixels = new byte[byteCount];
-            if (byteCount > 0)
+            int width = (int)bitmap.Width;
+            int rows = (int)bitmap.Rows;
+            int absPitch = Math.Abs(bitmap.Pitch);
+
+            if (bitmap.PixelMode == PixelModeGray)
             {
-                Marshal.Copy(bitmap.Buffer, pixels, 0, checked((int)byteCount));
+                long byteCount = (long)rows * absPitch;
+                byte[] pixels = new byte[byteCount];
+                if (byteCount > 0)
+                {
+                    Marshal.Copy(bitmap.Buffer, pixels, 0, checked((int)byteCount));
+                }
+
+                return new GlyphBitmap(new PixelSize(width, rows), face->Glyph->BitmapLeft, face->Glyph->BitmapTop, bitmap.Pitch, pixels);
             }
 
-            // The hinted bitmap_left derives from the font's hmtx left-side bearing
-            // (which the icon font now carries centered), so the hinted placement keeps
-            // the pixel-grid evenness for text while the icons stay centered.
-            return new GlyphBitmap(new PixelSize((int)bitmap.Width, (int)bitmap.Rows), face->Glyph->BitmapLeft, face->Glyph->BitmapTop, bitmap.Pitch, pixels);
+            if (bitmap.PixelMode == PixelModeMono)
+            {
+                byte[] gray = new byte[checked(width * rows)];
+                byte* src = (byte*)bitmap.Buffer;
+                for (int y = 0; y < rows; y++)
+                {
+                    byte* row = src + (y * absPitch);
+                    int dstRow = y * width;
+                    for (int x = 0; x < width; x++)
+                    {
+                        gray[dstRow + x] = (row[x >> 3] & (0x80 >> (x & 7))) != 0 ? (byte)255 : (byte)0;
+                    }
+                }
+
+                return new GlyphBitmap(new PixelSize(width, rows), face->Glyph->BitmapLeft, face->Glyph->BitmapTop, width, gray);
+            }
+
+            if (bitmap.PixelMode == PixelModeBgra)
+            {
+                // Color emoji / BGRA strike: extract alpha mask into the grayscale atlas so
+                // rendering degrades cleanly instead of crashing.
+                byte[] gray = new byte[checked(width * rows)];
+                byte* src = (byte*)bitmap.Buffer;
+                for (int y = 0; y < rows; y++)
+                {
+                    byte* row = src + (y * absPitch);
+                    int dstRow = y * width;
+                    for (int x = 0; x < width; x++)
+                    {
+                        gray[dstRow + x] = row[(x * 4) + 3];
+                    }
+                }
+
+                return new GlyphBitmap(new PixelSize(width, rows), face->Glyph->BitmapLeft, face->Glyph->BitmapTop, width, gray);
+            }
+
+            throw new FreeTypeException($"glyph {glyphIndex} produced unsupported pixel mode {bitmap.PixelMode}.");
         }
+    }
+
+    /// <summary>
+    /// Extracts the vector outline of <paramref name="glyphIndex"/> scaled to
+    /// <paramref name="emSize"/> in WPF Y-down coordinates (origin at baseline).
+    /// </summary>
+    public IReadOnlyList<GlyphOutlineCommand> ExtractOutline(uint glyphIndex, double emSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(emSize);
+
+        lock (_faceLock)
+        {
+            EnsureUsable();
+            if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadNoBitmap | LoadNoScale) != 0)
+            {
+                return [];
+            }
+
+            NativeFace* face = (NativeFace*)NativeFaceHandle;
+            double upem = face->UnitsPerEm > 0 ? face->UnitsPerEm : 2048.0;
+            double scale = emSize / upem;
+
+            var collector = new OutlineCollector(scale);
+            GCHandle handle = GCHandle.Alloc(collector);
+            try
+            {
+                var funcs = new NativeOutlineFuncs
+                {
+                    MoveTo = &OnOutlineMoveTo,
+                    LineTo = &OnOutlineLineTo,
+                    ConicTo = &OnOutlineConicTo,
+                    CubicTo = &OnOutlineCubicTo,
+                    Shift = 0,
+                    Delta = 0
+                };
+                IntPtr outlinePtr = (IntPtr)face->Glyph + OutlineOffsetInGlyphSlot;
+                int rc = FT_Outline_Decompose(outlinePtr, &funcs, (void*)GCHandle.ToIntPtr(handle));
+                return rc == 0 ? collector.Commands : [];
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+    }
+
+    private const int OutlineOffsetInGlyphSlot = 200;
+
+    private sealed class OutlineCollector(double scale)
+    {
+        public double Scale { get; } = scale;
+        public List<GlyphOutlineCommand> Commands { get; } = [];
+        public Point ToPoint(NativeVector* v) => new(v->X * Scale, -v->Y * Scale);
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnOutlineMoveTo(NativeVector* to, void* user)
+    {
+        var c = (OutlineCollector)GCHandle.FromIntPtr((nint)user).Target!;
+        c.Commands.Add(new GlyphOutlineCommand(GlyphOutlineCommandKind.MoveTo, c.ToPoint(to)));
+        return 0;
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnOutlineLineTo(NativeVector* to, void* user)
+    {
+        var c = (OutlineCollector)GCHandle.FromIntPtr((nint)user).Target!;
+        c.Commands.Add(new GlyphOutlineCommand(GlyphOutlineCommandKind.LineTo, c.ToPoint(to)));
+        return 0;
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnOutlineConicTo(NativeVector* control, NativeVector* to, void* user)
+    {
+        var c = (OutlineCollector)GCHandle.FromIntPtr((nint)user).Target!;
+        c.Commands.Add(new GlyphOutlineCommand(GlyphOutlineCommandKind.QuadTo, c.ToPoint(control), c.ToPoint(to)));
+        return 0;
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnOutlineCubicTo(NativeVector* control1, NativeVector* control2, NativeVector* to, void* user)
+    {
+        var c = (OutlineCollector)GCHandle.FromIntPtr((nint)user).Target!;
+        c.Commands.Add(new GlyphOutlineCommand(GlyphOutlineCommandKind.CubicTo, c.ToPoint(control1), c.ToPoint(control2), c.ToPoint(to)));
+        return 0;
     }
 
     public bool TryGetTable(uint tag, out byte[] table)
     {
-        EnsureUsable();
-        ulong length = 0;
-        if (FT_Load_Sfnt_Table(NativeFaceHandle, tag, 0, IntPtr.Zero, ref length) != 0 || length == 0)
+        lock (_faceLock)
         {
-            table = [];
-            return false;
-        }
+            EnsureUsable();
+            ulong length = 0;
+            if (FT_Load_Sfnt_Table(NativeFaceHandle, tag, 0, IntPtr.Zero, ref length) != 0 || length == 0)
+            {
+                table = [];
+                return false;
+            }
 
-        byte[] buffer = new byte[length];
-        {
+            byte[] buffer = new byte[length];
             fixed (byte* bufferStart = buffer)
             {
                 if (FT_Load_Sfnt_Table(NativeFaceHandle, tag, 0, (IntPtr)bufferStart, ref length) != 0)
@@ -148,10 +307,10 @@ public sealed unsafe partial class FontFace : IDisposable
                     return false;
                 }
             }
-        }
 
-        table = buffer;
-        return true;
+            table = buffer;
+            return true;
+        }
     }
 
     public void SetPixelSize(double pixelSize)
@@ -163,22 +322,25 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public void Dispose()
     {
-        if (NativeFaceHandle == IntPtr.Zero)
+        lock (_faceLock)
         {
-            return;
-        }
+            if (NativeFaceHandle == IntPtr.Zero)
+            {
+                return;
+            }
 
-        if (Library is { IsDisposed: false })
-        {
-            Library.Unregister(this);
-            UnregisterLive(this);
-            IgnoreResult(FT_Done_Face(NativeFaceHandle));
-        }
+            if (Library is { IsDisposed: false })
+            {
+                Library.Unregister(this);
+                UnregisterLive(this);
+                IgnoreResult(FT_Done_Face(NativeFaceHandle));
+            }
 
-        NativeFaceHandle = IntPtr.Zero;
-        if (MemoryPin.IsAllocated)
-        {
-            MemoryPin.Free();
+            NativeFaceHandle = IntPtr.Zero;
+            if (MemoryPin.IsAllocated)
+            {
+                MemoryPin.Free();
+            }
         }
     }
 
@@ -200,27 +362,74 @@ public sealed unsafe partial class FontFace : IDisposable
 
     internal void SetPixelSize(uint pixelHeight)
     {
-        EnsureUsable();
-        if (FT_Set_Pixel_Sizes(NativeFaceHandle, 0, pixelHeight) != 0)
+        lock (_faceLock)
         {
-            throw new FreeTypeException("failed to set the face pixel size.");
+            EnsureUsable();
+            if (FT_Set_Pixel_Sizes(NativeFaceHandle, 0, pixelHeight) != 0 &&
+                FT_Select_Size(NativeFaceHandle, 0) != 0)
+            {
+                throw new FreeTypeException("failed to set the face pixel size.");
+            }
         }
     }
 
     internal void RefreshMetadata()
     {
+        NativeFace* face = (NativeFace*)NativeFaceHandle;
+        FamilyName = face->FamilyName == null ? string.Empty : Marshal.PtrToStringUTF8((IntPtr)face->FamilyName) ?? string.Empty;
+        StyleName = face->StyleName == null ? string.Empty : Marshal.PtrToStringUTF8((IntPtr)face->StyleName) ?? string.Empty;
+        double units = face->UnitsPerEm > 0 ? face->UnitsPerEm : 2048.0;
+        Metrics = new FontFaceMetrics(
+            face->UnitsPerEm,
+            face->Ascender,
+            face->Descender,
+            face->Height - face->Ascender + face->Descender,
+            (ushort)face->NumGlyphs);
+
+        UnderlinePosition = face->UnderlinePosition != 0 ? face->UnderlinePosition : -units / 8.0;
+        UnderlineThickness = face->UnderlineThickness > 0 ? face->UnderlineThickness : Math.Max(1.0, units / 14.0);
+        CapHeight = face->Ascender * 0.7;
+        XHeight = face->Ascender * 0.5;
+        StrikethroughPosition = face->Ascender * 0.3;
+        StrikethroughThickness = Math.Max(1.0, units / 14.0);
+
+        // Read real OS/2 metrics when present (big-endian OpenType OS/2 table):
+        // yStrikeoutSize @ 26, yStrikeoutPosition @ 28, version >= 2: sxHeight @ 86, sCapHeight @ 88.
+        if (TryGetTable(Os2Tag, out byte[] os2) && os2.Length >= 30)
         {
-            NativeFace* face = (NativeFace*)NativeFaceHandle;
-            FamilyName = face->FamilyName == null ? string.Empty : Marshal.PtrToStringUTF8((IntPtr)face->FamilyName) ?? string.Empty;
-            StyleName = face->StyleName == null ? string.Empty : Marshal.PtrToStringUTF8((IntPtr)face->StyleName) ?? string.Empty;
-            Metrics = new FontFaceMetrics(
-                face->UnitsPerEm,
-                face->Ascender,
-                face->Descender,
-                face->Height - face->Ascender + face->Descender,
-                (ushort)face->NumGlyphs);
+            ushort version = ReadBeUInt16(os2, 0);
+            short strikeSize = ReadBeInt16(os2, 26);
+            short strikePos = ReadBeInt16(os2, 28);
+            if (strikeSize > 0)
+            {
+                StrikethroughThickness = strikeSize;
+            }
+
+            if (strikePos != 0)
+            {
+                StrikethroughPosition = strikePos;
+            }
+
+            if (version >= 2 && os2.Length >= 90)
+            {
+                short sxHeight = ReadBeInt16(os2, 86);
+                short sCapHeight = ReadBeInt16(os2, 88);
+                if (sxHeight > 0)
+                {
+                    XHeight = sxHeight;
+                }
+
+                if (sCapHeight > 0)
+                {
+                    CapHeight = sCapHeight;
+                }
+            }
         }
     }
+
+    private static ushort ReadBeUInt16(byte[] data, int offset) => (ushort)((data[offset] << 8) | data[offset + 1]);
+
+    private static short ReadBeInt16(byte[] data, int offset) => unchecked((short)((data[offset] << 8) | data[offset + 1]));
 
     private void EnsureUsable()
     {
@@ -245,11 +454,30 @@ public sealed unsafe partial class FontFace : IDisposable
 
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int FT_Select_Size(IntPtr face, int strikeIndex);
+
+    [LibraryImport(NativeLibrary)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int FT_Load_Glyph(IntPtr face, uint glyphIndex, int loadFlags);
 
     [LibraryImport(NativeLibrary)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int FT_Load_Sfnt_Table(IntPtr face, ulong tag, long offset, IntPtr buffer, ref ulong length);
+
+    [LibraryImport(NativeLibrary)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int FT_Outline_Decompose(IntPtr outline, NativeOutlineFuncs* funcInterface, void* user);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeOutlineFuncs
+    {
+        public delegate* unmanaged<NativeVector*, void*, int> MoveTo;
+        public delegate* unmanaged<NativeVector*, void*, int> LineTo;
+        public delegate* unmanaged<NativeVector*, NativeVector*, void*, int> ConicTo;
+        public delegate* unmanaged<NativeVector*, NativeVector*, NativeVector*, void*, int> CubicTo;
+        public int Shift;
+        public long Delta;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeFace

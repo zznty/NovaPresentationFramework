@@ -135,4 +135,21 @@ public sealed class FreeTypeTests
         ObjectDisposedException ex = Assert.Throws<ObjectDisposedException>(() => face.GetGlyphIndex('A'));
         Assert.Equal("Nova.FreeType.FontFace", ex.ObjectName);
     }
+
+    [Fact]
+    public void ExtractOutline_ReturnsNonEmptyPathCommandsAndRealSfntMetrics()
+    {
+        using FreeTypeLibrary library = new();
+        using FontFace face = library.OpenFace(GetFontFile());
+        uint glyphA = face.GetGlyphIndex('A');
+        Assert.NotEqual(0u, glyphA);
+
+        IReadOnlyList<GlyphOutlineCommand> cmds = face.ExtractOutline(glyphA, 24.0);
+        Assert.NotEmpty(cmds);
+        Assert.Contains(cmds, c => c.Kind == GlyphOutlineCommandKind.MoveTo);
+        Assert.True(face.CapHeight > 0);
+        Assert.True(face.XHeight > 0);
+        Assert.True(face.UnderlineThickness > 0);
+        Assert.True(face.StrikethroughThickness > 0);
+    }
 }

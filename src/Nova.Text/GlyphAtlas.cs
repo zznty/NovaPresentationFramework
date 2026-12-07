@@ -107,7 +107,7 @@ public sealed class GlyphAtlas : IDisposable
     {
         int cellWidth = bitmap.Size.Width + (Padding * 2);
         int cellHeight = bitmap.Size.Height + (Padding * 2);
-        (IGpuTexture page, int x, int y) = Place(cellWidth, cellHeight);
+        (IGpuTexture page, PixelSize pageSize, int x, int y) = Place(cellWidth, cellHeight);
         int bitmapX = x + Padding;
         int bitmapY = y + Padding;
 
@@ -120,8 +120,8 @@ public sealed class GlyphAtlas : IDisposable
             bitmapY,
             new TextureUpload(bitmap.Size, PixelFormat.R8Unorm, pixels, bitmap.Size.Width));
 
-        double pageWidth = PageSize.Width;
-        double pageHeight = PageSize.Height;
+        double pageWidth = pageSize.Width;
+        double pageHeight = pageSize.Height;
         return new GlyphQuad(
             page.Handle,
             new Rect(
@@ -134,11 +134,15 @@ public sealed class GlyphAtlas : IDisposable
             bitmap.Top);
     }
 
-    private (IGpuTexture Page, int X, int Y) Place(int cellWidth, int cellHeight)
+    private (IGpuTexture Page, PixelSize Size, int X, int Y) Place(int cellWidth, int cellHeight)
     {
         if (cellWidth > PageSize.Width || cellHeight > PageSize.Height)
         {
-            throw new InvalidOperationException("The glyph is larger than the atlas page.");
+            // Dedicated oversized page so large display glyphs never crash the renderer.
+            PixelSize oversized = new(Math.Max(PageSize.Width, cellWidth), Math.Max(PageSize.Height, cellHeight));
+            IGpuTexture dedicated = CreatePage(oversized);
+            _pages.Insert(0, dedicated); // Keep _pages[^1] as the active standard shelf page.
+            return (dedicated, oversized, 0, 0);
         }
 
         while (true)
@@ -146,7 +150,7 @@ public sealed class GlyphAtlas : IDisposable
             IGpuTexture page = _pages[^1];
             if (_shelfX + cellWidth <= PageSize.Width && _shelfY + cellHeight <= PageSize.Height)
             {
-                (IGpuTexture, int, int) placement = (page, _shelfX, _shelfY);
+                (IGpuTexture, PixelSize, int, int) placement = (page, PageSize, _shelfX, _shelfY);
                 _shelfX += cellWidth;
                 _shelfHeight = Math.Max(_shelfHeight, cellHeight);
                 return placement;
@@ -162,11 +166,19 @@ public sealed class GlyphAtlas : IDisposable
             }
 
             // The shelf row already starts at x = 0; start a new page.
-            _pages.Add(CreatePage());
+            _pages.Add(CreatePage(PageSize));
             _shelfX = 0;
             _shelfY = 0;
             _shelfHeight = 0;
         }
+    }
+
+    private IGpuTexture CreatePage(PixelSize size)
+    {
+        byte[] zeroed = new byte[checked(size.Width * size.Height)];
+        IGpuTexture page = Presenter.CreateTexture(new TextureUpload(size, PixelFormat.R8Unorm, zeroed, size.Width));
+        PageCount++;
+        return page;
     }
 
     private static byte[] CopyRows(GlyphBitmap bitmap)

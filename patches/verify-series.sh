@@ -80,6 +80,7 @@ SERIES=(
     0058-linux-imaging-transforms-encoders-writeablebitmap
     0059-linux-rendertargetbitmap
     0060-linux-geometry-hittest
+    0061-linux-fontstack-multiface-outlines
 
 
 
