@@ -74,7 +74,7 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
         string configDir = Path.Combine(homeDirectory, ".config");
         return new DesktopThemeApplier(
         [
-            new PortalAppearanceSource(DbusPortal.ReadAppearance),
+            new PortalAppearanceSource(),
             new KdeGlobalsSource(Path.Combine(configDir, "kdeglobals")),
             new TrolltechConfigSource(Path.Combine(configDir, "Trolltech.conf")),
             new GtkSource(

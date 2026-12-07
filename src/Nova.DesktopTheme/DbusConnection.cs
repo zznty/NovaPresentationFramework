@@ -21,17 +21,46 @@ internal static class DbusConnection
 
     /// <summary>
     /// Reads one <c>org.freedesktop.appearance</c> key via the portal. Returns a <c>uint</c>
-    /// for <c>color-scheme</c>, a <c>double[3]</c> for <c>accent-color</c>, or <c>null</c>
-    /// when the portal is absent or the value is unparseable. Never throws.
+    /// for <c>color-scheme</c>/<c>contrast</c>, a <c>(double, double, double)</c> for
+    /// <c>accent-color</c>, or <c>null</c> when the portal is absent or the value is unparseable.
+    /// Never throws.
     /// </summary>
-    public static object? TryReadAppearance(string namespaceName, string key)
+    public static object? TryReadAppearance(string namespaceName, string key, string? busAddress = null)
     {
-        using var connection = TryConnect();
+        using Session? connection = TryConnect(busAddress);
         if (connection is null)
         {
             return null;
         }
 
+        return ReadAppearanceKey(connection, namespaceName, key);
+    }
+
+    /// <summary>
+    /// Reads multiple keys from one namespace over a single authenticated D-Bus session.
+    /// </summary>
+    public static Dictionary<string, object?> TryReadAppearanceKeys(
+        string namespaceName,
+        ReadOnlySpan<string> keys,
+        string? busAddress = null)
+    {
+        var results = new Dictionary<string, object?>(StringComparer.Ordinal);
+        using Session? connection = TryConnect(busAddress);
+        if (connection is null)
+        {
+            return results;
+        }
+
+        foreach (string key in keys)
+        {
+            results[key] = ReadAppearanceKey(connection, namespaceName, key);
+        }
+
+        return results;
+    }
+
+    internal static object? ReadAppearanceKey(Session connection, string namespaceName, string key)
+    {
         byte[]? reply = connection.Call(
             PortalDestination,
             PortalPath,
@@ -47,9 +76,17 @@ internal static class DbusConnection
         try
         {
             (string signature, object? value) = DbusWire.ParseVariantReply(reply);
-            return signature == "u" && value is uint u ? u
-                : signature == "(ddd)" && value is double[] d ? d
-                : null;
+            if (signature == "u" && value is uint u)
+            {
+                return u;
+            }
+
+            if (signature == "(ddd)" && value is double[] { Length: 3 } d)
+            {
+                return (d[0], d[1], d[2]);
+            }
+
+            return null;
         }
         catch (DbusProtocolException)
         {
@@ -57,7 +94,7 @@ internal static class DbusConnection
         }
     }
 
-    private sealed class Session : IDisposable
+    internal sealed class Session : IDisposable
     {
         private readonly Socket _socket;
         private uint _serial;
@@ -68,6 +105,25 @@ internal static class DbusConnection
             _socket = socket;
             _socket.ReceiveTimeout = 5000;
             _socket.SendTimeout = 5000;
+        }
+
+        public void ClearReceiveTimeout()
+        {
+            _socket.ReceiveTimeout = 0;
+        }
+
+        public void ShutdownSocket()
+        {
+            try
+            {
+                _socket.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         /// <summary>
@@ -91,13 +147,13 @@ internal static class DbusConnection
             {
                 while (true)
                 {
-                    (byte type, uint replySerial, byte[] body) = ReadMessage();
-                    if (type == DbusWire.MessageTypeMethodReturn && replySerial == serial)
+                    (byte type, DbusWire.HeaderFields fields, byte[] body) = ReadMessage();
+                    if (type == DbusWire.MessageTypeMethodReturn && fields.ReplySerial == serial)
                     {
                         return body;
                     }
 
-                    if (type == DbusWire.MessageTypeError && replySerial == serial)
+                    if (type == DbusWire.MessageTypeError && fields.ReplySerial == serial)
                     {
                         return null;
                     }
@@ -152,7 +208,7 @@ internal static class DbusConnection
             return ++_serial;
         }
 
-        private (byte Type, uint ReplySerial, byte[] Body) ReadMessage()
+        internal (byte Type, DbusWire.HeaderFields Fields, byte[] Body) ReadMessage()
         {
             ReadExactly(16);
             if (_buffer[0] != 0x6c)
@@ -164,12 +220,25 @@ internal static class DbusConnection
             uint bodyLength = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(4, 4));
             _ = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(8, 4));
             uint fieldsLength = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(12, 4));
-            ReadExactly((int)fieldsLength);
-            uint replySerial = 0;
-            ParseHeaderFields(_buffer.AsSpan(16, (int)fieldsLength), ref replySerial);
-            byte[] body = new byte[bodyLength];
-            ReadExactly((int)bodyLength, body);
-            return (type, replySerial, body);
+            const uint maxMessagePart = 4 * 1024 * 1024;
+            if (fieldsLength > maxMessagePart || bodyLength > maxMessagePart)
+            {
+                throw new DbusProtocolException("D-Bus message exceeds size limit");
+            }
+
+            // Header fields array is followed by 0..7 bytes of alignment padding to an 8-byte boundary.
+            int paddedFieldsLength = checked((int)((fieldsLength + 7) & ~7u));
+            byte[] fieldBuf = paddedFieldsLength <= _buffer.Length ? _buffer : new byte[paddedFieldsLength];
+            ReadExactly(paddedFieldsLength, fieldBuf);
+            DbusWire.HeaderFields fields = DbusWire.ParseHeaderFields(fieldBuf.AsSpan(0, (int)fieldsLength));
+
+            byte[] body = bodyLength > 0 ? new byte[bodyLength] : [];
+            if (bodyLength > 0)
+            {
+                ReadExactly((int)bodyLength, body);
+            }
+
+            return (type, fields, body);
         }
 
         private void ReadExactly(int count, byte[]? destination = null)
@@ -188,34 +257,11 @@ internal static class DbusConnection
                 received += n;
             }
         }
-
-        private static void ParseHeaderFields(ReadOnlySpan<byte> fields, ref uint replySerial)
-        {
-            int offset = 0;
-            while (offset < fields.Length)
-            {
-                byte fieldLength = fields[offset++];
-                if (fieldLength == 0)
-                {
-                    break;
-                }
-
-                ReadOnlySpan<byte> field = fields.Slice(offset, fieldLength);
-                offset += fieldLength;
-                byte code = field[0];
-                int valueOffset = 1;
-                (string signature, object? value) = DbusWire.ReadVariant(field, ref valueOffset);
-                if (code == DbusWire.HeaderFieldReplySerial && signature == "u" && value is uint u)
-                {
-                    replySerial = u;
-                }
-            }
-        }
     }
 
-    private static Session? TryConnect()
+    internal static Session? TryConnect(string? busAddress = null)
     {
-        string? address = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+        string? address = busAddress ?? Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
         if (string.IsNullOrWhiteSpace(address))
         {
             return null;
@@ -245,8 +291,13 @@ internal static class DbusConnection
             return null;
         }
 
-        // Hello establishes the connection so service calls route; ignore the reply.
-        _ = session.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", string.Empty, []);
+        // Hello establishes the connection so service calls and AddMatch signals route.
+        if (session.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", string.Empty, []) is null)
+        {
+            session.Dispose();
+            return null;
+        }
+
         return session;
     }
 
@@ -276,18 +327,27 @@ internal static class DbusConnection
         }
     }
 
-    private static string? ParseUnixPath(string address)
+    internal static string? ParseUnixPath(string address)
     {
         foreach (string part in address.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (part.StartsWith("unix:path=", StringComparison.Ordinal))
+            if (!part.StartsWith("unix:", StringComparison.Ordinal))
             {
-                return part["unix:path=".Length..];
+                continue;
             }
 
-            if (part.StartsWith("unix:abstract=", StringComparison.Ordinal))
+            string paramList = part["unix:".Length..];
+            foreach (string kv in paramList.Split(',', StringSplitOptions.RemoveEmptyEntries))
             {
-                return "\0" + part["unix:abstract=".Length..];
+                if (kv.StartsWith("path=", StringComparison.Ordinal))
+                {
+                    return Uri.UnescapeDataString(kv["path=".Length..]);
+                }
+
+                if (kv.StartsWith("abstract=", StringComparison.Ordinal))
+                {
+                    return "\0" + Uri.UnescapeDataString(kv["abstract=".Length..]);
+                }
             }
         }
 

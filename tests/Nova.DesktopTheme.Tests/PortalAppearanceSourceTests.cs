@@ -54,4 +54,32 @@ public sealed class PortalAppearanceSourceTests
         Assert.Null(data.IsDark);
         Assert.Null(data.AccentColorRef);
     }
+
+    private static readonly double[] SampleAccentChannels = [0.0, 0.5, 1.0];
+
+    [Fact]
+    public void Load_DoubleArrayAccent_AlsoConvertsToColorRef()
+    {
+        var source = new PortalAppearanceSource(
+            static (_, key) => key == "accent-color" ? SampleAccentChannels : null);
+        ThemeData data = source.Load();
+        Assert.Equal(new RgbColor(0, 128, 255).ToColorRef(), data.AccentColorRef);
+    }
+
+    [Fact]
+    public void DesktopPalette_PortalOnlyDarkAndAccent_IsNotEmpty()
+    {
+        var applier = new DesktopThemeApplier([
+            new PortalAppearanceSource(static (_, key) => key switch
+            {
+                "color-scheme" => 1u,
+                "accent-color" => (0.2, 0.4, 0.8),
+                _ => null
+            })
+        ]);
+        DesktopPalette palette = applier.Load();
+        Assert.False(palette.IsEmpty);
+        Assert.True(palette.IsDark);
+        Assert.NotNull(palette.AccentColorRef);
+    }
 }

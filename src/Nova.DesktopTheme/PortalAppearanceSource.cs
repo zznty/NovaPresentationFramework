@@ -7,21 +7,54 @@ namespace Nova.DesktopTheme;
 /// canned <see cref="Func{T1,T2,TResult}"/>; production wraps the hand-rolled BCL DBus
 /// client. The read delegate must not throw; a failing read yields an empty contribution.
 /// </summary>
-public sealed class PortalAppearanceSource(Func<string, string, object?> read) : IThemeSource
+public sealed class PortalAppearanceSource : IThemeSource
 {
+    private readonly Func<string, string, object?>? _read;
+    private readonly bool _useBatchSession;
+
+    public PortalAppearanceSource(Func<string, string, object?> read)
+    {
+        _read = read;
+    }
+
+    internal PortalAppearanceSource()
+    {
+        _useBatchSession = true;
+    }
+
     public string Name => "portal";
 
     public ThemeData Load()
     {
         var data = new ThemeData();
-        if (Read("color-scheme") is uint scheme)
+        object? schemeVal;
+        object? accentVal;
+        if (_useBatchSession)
+        {
+            Dictionary<string, object?> batch = DbusConnection.TryReadAppearanceKeys(
+                "org.freedesktop.appearance",
+                ["color-scheme", "accent-color"]);
+            _ = batch.TryGetValue("color-scheme", out schemeVal);
+            _ = batch.TryGetValue("accent-color", out accentVal);
+        }
+        else
+        {
+            schemeVal = Read("color-scheme");
+            accentVal = Read("accent-color");
+        }
+
+        if (schemeVal is uint scheme)
         {
             data.IsDark = scheme == 1;
         }
 
-        if (Read("accent-color") is (double r, double g, double b))
+        if (accentVal is (double r, double g, double b))
         {
             data.AccentColorRef = new RgbColor(ToByte(r), ToByte(g), ToByte(b)).ToColorRef();
+        }
+        else if (accentVal is double[] { Length: 3 } arr)
+        {
+            data.AccentColorRef = new RgbColor(ToByte(arr[0]), ToByte(arr[1]), ToByte(arr[2])).ToColorRef();
         }
 
         return data;
@@ -31,7 +64,7 @@ public sealed class PortalAppearanceSource(Func<string, string, object?> read) :
     {
         try
         {
-            return read("org.freedesktop.appearance", key);
+            return _read?.Invoke("org.freedesktop.appearance", key);
         }
         catch (Exception error) when (error is not OutOfMemoryException and not StackOverflowException)
         {

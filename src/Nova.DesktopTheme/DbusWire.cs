@@ -34,21 +34,23 @@ internal static class DbusWire
         string signature,
         object?[] args)
     {
-        var header = new MemoryStream();
+        var fields = new MemoryStream();
+        WriteHeaderField(fields, HeaderFieldPath, 'o', path);
+        WriteHeaderField(fields, HeaderFieldInterface, 's', interfaceName);
+        WriteHeaderField(fields, HeaderFieldMember, 's', member);
+        WriteHeaderField(fields, HeaderFieldDestination, 's', destination);
+
         var body = new MemoryStream();
-        WriteFixedHeader(header, serial);
-        WriteHeaderField(header, HeaderFieldPath, 'o', path);
-        WriteHeaderField(header, HeaderFieldInterface, 's', interfaceName);
-        WriteHeaderField(header, HeaderFieldMember, 's', member);
-        WriteHeaderField(header, HeaderFieldDestination, 's', destination);
         if (signature.Length > 0)
         {
-            WriteHeaderField(header, HeaderFieldSignature, 'g', signature);
+            WriteHeaderField(fields, HeaderFieldSignature, 'g', signature);
             WriteBody(body, signature, args);
         }
 
-        byte[] headerBytes = header.ToArray();
+        byte[] fieldBytes = fields.ToArray();
         byte[] bodyBytes = body.ToArray();
+
+        // Standard D-Bus message framing: yyyyuu a(yv) <pad-to-8> <body>.
         var message = new MemoryStream();
         message.WriteByte(0x6c); // 'l' — little-endian
         message.WriteByte(MessageTypeMethodCall);
@@ -56,9 +58,58 @@ internal static class DbusWire
         message.WriteByte(1);    // protocol version
         WriteUInt32(message, (uint)bodyBytes.Length);
         WriteUInt32(message, serial);
-        message.Write(headerBytes, 0, headerBytes.Length);
+        WriteUInt32(message, (uint)fieldBytes.Length);
+        message.Write(fieldBytes, 0, fieldBytes.Length);
+        AlignStream(message, 8);
         message.Write(bodyBytes, 0, bodyBytes.Length);
         return message.ToArray();
+    }
+
+    internal readonly record struct HeaderFields(
+        uint ReplySerial,
+        string? Interface,
+        string? Member,
+        string? Signature);
+
+    /// <summary>
+    /// Parses a D-Bus <c>a(yv)</c> header-field array (starting at message offset 16, which is
+    /// 8-byte aligned). Each <c>(yv)</c> struct element is 8-byte aligned within the array.
+    /// </summary>
+    internal static HeaderFields ParseHeaderFields(ReadOnlySpan<byte> fields)
+    {
+        uint replySerial = 0;
+        string? iface = null;
+        string? member = null;
+        string? sig = null;
+        int offset = 0;
+        while (offset < fields.Length)
+        {
+            offset = (offset + 7) & ~7;
+            if (offset >= fields.Length)
+            {
+                break;
+            }
+
+            byte code = fields[offset++];
+            (string valueSig, object? value) = ReadVariant(fields, ref offset);
+            switch (code)
+            {
+                case HeaderFieldReplySerial when valueSig == "u" && value is uint u:
+                    replySerial = u;
+                    break;
+                case HeaderFieldInterface when valueSig == "s" && value is string s:
+                    iface = s;
+                    break;
+                case HeaderFieldMember when valueSig == "s" && value is string m:
+                    member = m;
+                    break;
+                case HeaderFieldSignature when valueSig == "g" && value is string g:
+                    sig = g;
+                    break;
+            }
+        }
+
+        return new HeaderFields(replySerial, iface, member, sig);
     }
 
     /// <summary>Reads a variant: a <c>g</c> signature followed by the value.</summary>
@@ -78,12 +129,13 @@ internal static class DbusWire
     {
         return signature switch
         {
-            "y" => data[offset++],
+            "y" => ReadByte(data, ref offset),
             "u" => ReadUInt32Aligned(data, ref offset),
             "s" or "o" => ReadString(data, ref offset),
             "g" => ReadSignature(data, ref offset),
             "b" => ReadUInt32Aligned(data, ref offset) != 0,
             "d" => BitConverter.Int64BitsToDouble((long)ReadUInt64Aligned(data, ref offset)),
+            "v" => ReadVariant(data, ref offset),
             "(ddd)" => ReadDoubleStruct(data, ref offset),
             "a{sv}" => ReadStringVariantDict(data, ref offset),
             "ay" => ReadByteArray(data, ref offset),
@@ -91,37 +143,60 @@ internal static class DbusWire
         };
     }
 
-    /// <summary>Parses a method-return body shaped <c>(v)</c> — the portal Read reply.</summary>
+    /// <summary>
+    /// Parses a method-return body shaped <c>v</c> or nested <c>v(v)</c> — the portal Settings
+    /// Read reply (v1 wraps the setting value in a nested variant; v2 ReadOne returns a single variant).
+    /// </summary>
     public static (string Signature, object? Value) ParseVariantReply(ReadOnlySpan<byte> data)
     {
-        int offset = (0 + 7) & ~7; // '(' struct alignment
-        return ReadVariant(data, ref offset);
+        int offset = 0;
+        (string sig, object? val) = ReadVariant(data, ref offset);
+        while (sig == "v" && val is ValueTuple<string, object?> inner)
+        {
+            (sig, val) = inner;
+        }
+
+        return (sig, val);
     }
 
-    private static void WriteFixedHeader(Stream stream, uint serial)
+    private static void AlignStream(Stream stream, int alignment)
     {
-        stream.WriteByte(0x6c);
-        stream.WriteByte(MessageTypeMethodCall);
-        stream.WriteByte(0);
-        stream.WriteByte(1);
-        WriteUInt32(stream, 0); // body length — patched by caller
-        WriteUInt32(stream, serial);
+        long rem = stream.Position % alignment;
+        if (rem != 0)
+        {
+            long pad = alignment - rem;
+            for (long i = 0; i < pad; i++)
+            {
+                stream.WriteByte(0);
+            }
+        }
     }
 
     private static void WriteHeaderField(Stream stream, byte code, char type, string value)
     {
-        // a(yv): one dict entry; the variant is a signature 's'/'o'/'g' + the string value.
-        var entry = new MemoryStream();
-        entry.WriteByte(code);
-        WriteSignature(entry, type.ToString());
-        WriteString(entry, value);
-        byte[] entryBytes = entry.ToArray();
-        stream.WriteByte((byte)entryBytes.Length);
-        stream.Write(entryBytes, 0, entryBytes.Length);
+        // a(yv): each (yv) struct begins at an 8-byte boundary (offset 0 of the array is
+        // message offset 16, which is 8-byte aligned).
+        AlignStream(stream, 8);
+        stream.WriteByte(code);
+        WriteSignature(stream, type.ToString());
+        if (type == 'g')
+        {
+            WriteSignature(stream, value);
+        }
+        else
+        {
+            WriteString(stream, value);
+        }
     }
 
     private static void WriteBody(Stream stream, string signature, object?[] args)
     {
+        if (signature == "s")
+        {
+            WriteString(stream, (string)args[0]!);
+            return;
+        }
+
         if (signature == "ss")
         {
             WriteString(stream, (string)args[0]!);
@@ -132,12 +207,15 @@ internal static class DbusWire
         if (signature == "as")
         {
             string[] values = (string[])args[0]!;
-            WriteUInt32(stream, (uint)values.Length);
+            var elemStream = new MemoryStream();
             foreach (string value in values)
             {
-                WriteString(stream, value);
+                WriteString(elemStream, value);
             }
 
+            byte[] elemBytes = elemStream.ToArray();
+            WriteUInt32(stream, (uint)elemBytes.Length);
+            stream.Write(elemBytes, 0, elemBytes.Length);
             return;
         }
 
@@ -162,14 +240,30 @@ internal static class DbusWire
 
     private static void WriteUInt32(Stream stream, uint value)
     {
+        AlignStream(stream, 4);
         Span<byte> buffer = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(buffer, value);
         stream.Write(buffer);
     }
 
+    private static byte ReadByte(ReadOnlySpan<byte> data, ref int offset)
+    {
+        if (offset >= data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading byte");
+        }
+
+        return data[offset++];
+    }
+
     private static uint ReadUInt32Aligned(ReadOnlySpan<byte> data, ref int offset)
     {
         offset = (offset + 3) & ~3;
+        if (offset + 4 > data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading uint32");
+        }
+
         uint value = BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);
         offset += 4;
         return value;
@@ -178,6 +272,11 @@ internal static class DbusWire
     private static ulong ReadUInt64Aligned(ReadOnlySpan<byte> data, ref int offset)
     {
         offset = (offset + 7) & ~7;
+        if (offset + 8 > data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading uint64");
+        }
+
         ulong value = BinaryPrimitives.ReadUInt64LittleEndian(data[offset..]);
         offset += 8;
         return value;
@@ -186,6 +285,11 @@ internal static class DbusWire
     private static string ReadString(ReadOnlySpan<byte> data, ref int offset)
     {
         uint length = ReadUInt32Aligned(data, ref offset);
+        if (length > (uint)(data.Length - offset) || offset + (int)length >= data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading string");
+        }
+
         string value = Encoding.UTF8.GetString(data.Slice(offset, (int)length));
         offset += (int)length + 1; // trailing NUL
         return value;
@@ -193,7 +297,17 @@ internal static class DbusWire
 
     private static string ReadSignature(ReadOnlySpan<byte> data, ref int offset)
     {
+        if (offset >= data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading signature");
+        }
+
         int length = data[offset++];
+        if (offset + length >= data.Length)
+        {
+            throw new DbusProtocolException("unexpected end of D-Bus message reading signature bytes");
+        }
+
         string value = Encoding.ASCII.GetString(data.Slice(offset, length));
         offset += length + 1; // trailing NUL
         return value;

@@ -29,8 +29,8 @@ public sealed class DesktopPalette(
 
     public bool? IsDark { get; } = isDark;
 
-    /// <summary>True when no source produced any color, font, or DPI — the "not a theme" case.</summary>
-    public bool IsEmpty => _colors.Count == 0 && Font is null && PixelsPerInch is null;
+    /// <summary>True when no source produced any color, font, DPI, accent, or dark-mode preference.</summary>
+    public bool IsEmpty => _colors.Count == 0 && Font is null && PixelsPerInch is null && AccentColorRef is null && IsDark is null;
 
     /// <summary>Gets a defined slot's COLORREF. Returns <c>false</c> when the slot is not backed by a source.</summary>
     public bool TryGetColor(int systemColorIndex, out int colorRef)
