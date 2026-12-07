@@ -93,6 +93,7 @@ SERIES=(
     0069-linux-iconmetrics-and-aero2-cornerradius
     0070-linux-systemresources-live-invalidation
     0071-linux-datastreams-skip-unreadable
+    0072-linux-dialog-rtf-media-sound-ribbon-registry-guards
 
 
 

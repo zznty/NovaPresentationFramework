@@ -322,6 +322,18 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0072-linux-dialog-rtf-media-sound-ribbon-registry-guards.patch` — Guard CommonDialog(Window), RtfToXamlReader, MediaPlayer, SoundPlayerAction, Ribbon NativeMethods, SerializerProvider, and VisualDiagnostics on Linux.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Diagnostics/VisualDiagnostics.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/MediaPlayerState.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Controls/SoundPlayerAction.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/RtfToXamlReader.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/Serialization/SerializerProvider.cs`,
+  `src/Microsoft.DotNet.Wpf/src/System.Windows.Controls.Ribbon/Microsoft/Windows/Controls/Ribbon/NativeMethods.cs`, generated against the intermediate state after 0071-linux-datastreams-skip-unreadable.
+
 - `0071-linux-datastreams-skip-unreadable.patch` — Avoid saving empty journal bytes or overwriting DP with null on failed Linux deserialization.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs`, generated against the intermediate state after 0070-linux-systemresources-live-invalidation.

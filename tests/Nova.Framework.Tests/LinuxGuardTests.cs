@@ -197,6 +197,51 @@ public sealed partial class WindowTextBlockTests
         Assert.True(radius.TopLeft > 0, $"expected non-zero Aero2 WindowCornerRadius, got {radius}");
     }
 
+    [Fact]
+    public void LinuxTraps_RtfLoadSoundPlayerMediaPlayerSerializerProviderAndFileDialogWithOwner_DoNotCrashWithWin32Errors()
+    {
+        // 1. RichTextBox RTF load with \fonttbl must not throw NRE on Registry.LocalMachine.
+        var rtb = new System.Windows.Controls.RichTextBox();
+        const string rtf = @"{\rtf1\ansi{\fonttbl{\f0 Arial;}}Hello RTF}";
+        using (var ms = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(rtf)))
+        {
+            var range = new System.Windows.Documents.TextRange(rtb.Document.ContentStart, rtb.Document.ContentEnd);
+            range.Load(ms, DataFormats.Rtf);
+            Assert.Contains("Hello RTF", range.Text, StringComparison.Ordinal);
+        }
+
+        // 2. MediaPlayer.Open must throw PlatformNotSupportedException (not DllNotFoundException for wpfgfx).
+        var player = new System.Windows.Media.MediaPlayer();
+        _ = Assert.Throws<PlatformNotSupportedException>(() => player.Open(new Uri("test.wav", UriKind.Relative)));
+
+        // 3. SoundPlayerAction must be a safe no-op on Linux (not throw PNSE/DllNotFoundException).
+        using var sound = new System.Windows.Controls.SoundPlayerAction { Source = new Uri("pack://application:,,,/missing.wav") };
+        Assert.NotNull(sound.Source);
+
+        // 4. SerializerProvider must not throw NRE on Registry.LocalMachine.
+        var provider = new System.Windows.Documents.Serialization.SerializerProvider();
+        Assert.NotNull(provider.InstalledSerializers);
+
+        // 5. VisualDiagnostics.VisualTreeChanged triggers EnableHelper.GetDevModeFromRegistry (must not throw NRE).
+        EventHandler<System.Windows.Diagnostics.VisualTreeChangeEventArgs> noop = (_, _) => { };
+        System.Windows.Diagnostics.VisualDiagnostics.VisualTreeChanged += noop;
+        System.Windows.Diagnostics.VisualDiagnostics.VisualTreeChanged -= noop;
+
+        // 6. OpenFileDialog.ShowDialog(Window) must route to Linux SDL path (invalid filter completes synchronously -> false, not COM PNSE).
+        var window = new Window { Width = 200, Height = 100 };
+        window.Show();
+        try
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Invalid|bad*pattern" };
+            bool? result = dlg.ShowDialog(window);
+            Assert.True(result is null or false);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private sealed class StubHwndHost : HwndHost
     {
         protected override HandleRef BuildWindowCore(HandleRef hwndParent)

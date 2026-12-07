@@ -1,0 +1,328 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Diagnostics/VisualDiagnostics.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Diagnostics/VisualDiagnostics.cs
+index 46bf79c..ed666af 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Diagnostics/VisualDiagnostics.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Diagnostics/VisualDiagnostics.cs
+@@ -340,7 +340,12 @@
+             /// </summary>
+             private static bool GetDevModeFromRegistry()
+             {
+-                RegistryKey key = Registry.LocalMachine.OpenSubKey(c_devmodeRegKey);
++                if (!OperatingSystem.IsWindows())
++                {
++                    return false;
++                }
++
++                RegistryKey key = Registry.LocalMachine?.OpenSubKey(c_devmodeRegKey);
+ 
+                 if (key != null)
+                 {
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/MediaPlayerState.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/MediaPlayerState.cs
+index bc87d30..49a4e5f 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/MediaPlayerState.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/MediaPlayerState.cs
+@@ -771,6 +771,11 @@
+         /// </summary>
+         private void CreateMedia(MediaPlayer mediaPlayer)
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                throw new PlatformNotSupportedException("MediaPlayer / MediaElement playback is not supported on this host.");
++            }
++
+             SafeMILHandle unmanagedProxy = null;
+             MediaEventsHelper.CreateMediaEventsHelper(mediaPlayer, out _mediaEventsHelper, out unmanagedProxy);
+             try
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+index 266887e..b0b9eb8 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/UnsafeNativeMethodsMilCoreApi.cs
+@@ -1938,12 +1938,27 @@
+                 );
+ 
+             [DllImport(DllImport.MilCore, EntryPoint = "MILFactoryCreateMediaPlayer")]
+-            internal static extern int /*HRESULT*/ CreateMediaPlayer(
++            private static extern int /*HRESULT*/ CreateMediaPlayerCore(
+                 IntPtr THIS_PTR,
+                 SafeMILHandle /* CEventProxy */ pEventProxy,
+                 bool canOpenAllMedia,
+                 out SafeMediaHandle /* IMILMedia */ ppMedia);
+ 
++            internal static int /*HRESULT*/ CreateMediaPlayer(
++                IntPtr THIS_PTR,
++                SafeMILHandle /* CEventProxy */ pEventProxy,
++                bool canOpenAllMedia,
++                out SafeMediaHandle /* IMILMedia */ ppMedia)
++            {
++                if (!OperatingSystem.IsWindows())
++                {
++                    ppMedia = null;
++                    throw new PlatformNotSupportedException("MediaPlayer / MediaElement playback is not supported on this host.");
++                }
++
++                return CreateMediaPlayerCore(THIS_PTR, pEventProxy, canOpenAllMedia, out ppMedia);
++            }
++
+             internal static int /* HRESULT */ CreateBitmapRenderTarget(
+                 IntPtr THIS_PTR,
+                 UInt32 width,
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs
+index e649a0f..1d1b363 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonDialog.cs
+@@ -154,6 +154,11 @@
+                 throw new InvalidOperationException(SR.CantShowModalOnNonInteractive);
+             }
+ 
++            if (!OperatingSystem.IsWindows())
++            {
++                return ShowDialogLinux();
++            }
++
+             // Get the handle of the owner window using WindowInteropHelper.
+             IntPtr hwndOwner = (new WindowInteropHelper(owner)).Handle;
+ 
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
+index efeed16..256395b 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/Microsoft/Win32/CommonItemDialog.cs
+@@ -319,12 +319,17 @@
+                 allowMany);
+ 
+             // The SDL dialog is asynchronous: keep a nested dispatcher frame running until
+-            // the callback fires. The callback may run on any thread; marshal the frame's
+-            // exit to the UI thread (a same-thread BeginInvoke executes inline).
++            // the callback fires. Capture the UI dispatcher so a callback arriving on an SDL
++            // worker thread marshals back to the UI thread, and skip PushFrame when the
++            // session already completed synchronously (e.g. invalid filter or missing portal).
++            Dispatcher uiDispatcher = Dispatcher.CurrentDispatcher;
+             var frame = new DispatcherFrame();
+             session.Completed += (_, _) =>
+-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Send, (Action)(() => frame.Continue = false));
+-            Dispatcher.PushFrame(frame);
++                uiDispatcher.BeginInvoke(DispatcherPriority.Send, (Action)(() => frame.Continue = false));
++            if (!session.IsCompleted)
++            {
++                Dispatcher.PushFrame(frame);
++            }
+ 
+             if (session.FileNames is null || session.FileNames.Count == 0)
+             {
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Controls/SoundPlayerAction.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Controls/SoundPlayerAction.cs
+index 292b31c..df565cd 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Controls/SoundPlayerAction.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Controls/SoundPlayerAction.cs
+@@ -131,6 +131,11 @@
+        /// </summary>
+        private void PlayWhenLoaded()
+        {
++           if (!OperatingSystem.IsWindows())
++           {
++               return;
++           }
++
+            if (m_streamLoadInProgress)
+            {
+                m_playRequested = true;
+@@ -147,6 +152,11 @@
+ 
+        private void BeginLoadStream()
+        {
++           if (!OperatingSystem.IsWindows())
++           {
++               return;
++           }
++
+            if (m_lastRequestedAbsoluteUri != null)  // Only reload if the new source is non-null
+            {
+                m_streamLoadInProgress = true;
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/RtfToXamlReader.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/RtfToXamlReader.cs
+index e02baba..dcf1037 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/RtfToXamlReader.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/RtfToXamlReader.cs
+@@ -3705,7 +3705,9 @@
+                 if (_fontMappings == null)
+                 {
+                     _fontMappings = new Hashtable();
+-                    RegistryKey rk = Registry.LocalMachine.OpenSubKey("Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes");
++                    RegistryKey rk = OperatingSystem.IsWindows()
++                        ? Registry.LocalMachine?.OpenSubKey("Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes")
++                        : null;
+                     if (rk != null)
+                     {
+                         string[] names = rk.GetValueNames();
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/Serialization/SerializerProvider.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/Serialization/SerializerProvider.cs
+index 1302986..eb54264 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/Serialization/SerializerProvider.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/Serialization/SerializerProvider.cs
+@@ -33,14 +33,17 @@
+ 
+             List<SerializerDescriptor>  installedSerializers = new List<SerializerDescriptor>();
+ 
+-            sd = CreateSystemSerializerDescriptor();
+-
+-            if (sd != null)
++            if (OperatingSystem.IsWindows())
+             {
+-                installedSerializers.Add(sd);
++                sd = CreateSystemSerializerDescriptor();
++
++                if (sd != null)
++                {
++                    installedSerializers.Add(sd);
++                }
+             }
+ 
+-            RegistryKey plugIns = _rootKey.CreateSubKey(_registryPath);
++            RegistryKey plugIns = OperatingSystem.IsWindows() ? _rootKey?.CreateSubKey(_registryPath) : null;
+ 
+             if ( plugIns != null )
+             {
+@@ -70,6 +73,10 @@
+         {
+ 
+             ArgumentNullException.ThrowIfNull(serializerDescriptor);
++            if (!OperatingSystem.IsWindows())
++            {
++                throw new PlatformNotSupportedException("Registering plug-in document serializers requires the Windows registry.");
++            }
+ 
+             RegistryKey plugIns = _rootKey.CreateSubKey(_registryPath);
+             string serializerKey = $"{serializerDescriptor.DisplayName}/{serializerDescriptor.AssemblyName}/{serializerDescriptor.AssemblyVersion}/{serializerDescriptor.WinFXVersion}";
+@@ -96,9 +103,13 @@
+         {
+ 
+             ArgumentNullException.ThrowIfNull(serializerDescriptor);
++            if (!OperatingSystem.IsWindows())
++            {
++                throw new PlatformNotSupportedException("Unregistering plug-in document serializers requires the Windows registry.");
++            }
+ 
+             RegistryKey plugIns = _rootKey.CreateSubKey(_registryPath);
+-            string serializerKey = $"{serializerDescriptor.DisplayName}/{serializerDescriptor.AssemblyName}/{serializerDescriptor.AssemblyVersion}/{serializerDescriptor.WinFXVersion}";
++            string serializerKey = $"{serializerDescriptor.DisplayName}/{serializerDescriptor.AssemblyVersion}/{serializerDescriptor.WinFXVersion}";
+ 
+             if (plugIns.OpenSubKey(serializerKey) == null)
+             {
+diff --git a/src/Microsoft.DotNet.Wpf/src/System.Windows.Controls.Ribbon/Microsoft/Windows/Controls/Ribbon/NativeMethods.cs b/src/Microsoft.DotNet.Wpf/src/System.Windows.Controls.Ribbon/Microsoft/Windows/Controls/Ribbon/NativeMethods.cs
+index a1b2030..451c409 100644
+--- a/src/Microsoft.DotNet.Wpf/src/System.Windows.Controls.Ribbon/Microsoft/Windows/Controls/Ribbon/NativeMethods.cs
++++ b/src/Microsoft.DotNet.Wpf/src/System.Windows.Controls.Ribbon/Microsoft/Windows/Controls/Ribbon/NativeMethods.cs
+@@ -314,21 +314,52 @@
+             DISABLED = 2,
+         }
+ 
+-        [DllImport("user32.dll", ExactSpelling = true)]
+-        public static extern IntPtr MonitorFromRect(ref RECT rect, int flags);
++        [DllImport("user32.dll", EntryPoint = "MonitorFromRect", ExactSpelling = true)]
++        private static extern IntPtr IntMonitorFromRect(ref RECT rect, int flags);
++        public static IntPtr MonitorFromRect(ref RECT rect, int flags)
++        {
++            return OperatingSystem.IsWindows() ? IntMonitorFromRect(ref rect, flags) : new IntPtr(1);
++        }
+ 
+         [DllImport("user32.dll", EntryPoint = "GetMonitorInfo", CharSet = CharSet.Auto, SetLastError = true)]
+         [return: MarshalAs(UnmanagedType.Bool)]
+-        public static extern bool GetMonitorInfo(HandleRef hmonitor, [In, Out] MONITORINFOEX info);
+- 
+-        [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Auto)]
+-        public static extern int GetDoubleClickTime();
++        private static extern bool IntGetMonitorInfo(HandleRef hmonitor, [In, Out] MONITORINFOEX info);
++        public static bool GetMonitorInfo(HandleRef hmonitor, MONITORINFOEX info)
++        {
++            if (!OperatingSystem.IsWindows())
++            {
++                if (info != null)
++                {
++                    info.rcMonitor = new RECT { left = 0, top = 0, right = 1920, bottom = 1080 };
++                    info.rcWork = new RECT { left = 0, top = 0, right = 1920, bottom = 1080 };
++                }
+ 
+-        [DllImport("user32.dll")]
+-        public static extern int MessageBeep(int uType);
++                return true;
++            }
++
++            return IntGetMonitorInfo(hmonitor, info);
++        }
+ 
+-        [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Auto)]
+-        public static extern IntPtr GetCapture();
++        [DllImport("user32.dll", EntryPoint = "GetDoubleClickTime", ExactSpelling = true, CharSet = CharSet.Auto)]
++        private static extern int IntGetDoubleClickTime();
++        public static int GetDoubleClickTime()
++        {
++            return OperatingSystem.IsWindows() ? IntGetDoubleClickTime() : 500;
++        }
++
++        [DllImport("user32.dll", EntryPoint = "MessageBeep")]
++        private static extern int IntMessageBeep(int uType);
++        public static int MessageBeep(int uType)
++        {
++            return OperatingSystem.IsWindows() ? IntMessageBeep(uType) : 1;
++        }
++
++        [DllImport("user32.dll", EntryPoint = "GetCapture", ExactSpelling = true, CharSet = CharSet.Auto)]
++        private static extern IntPtr IntGetCapture();
++        public static IntPtr GetCapture()
++        {
++            return OperatingSystem.IsWindows() ? IntGetCapture() : IntPtr.Zero;
++        }
+ 
+         /// <summary>
+         /// GetDeviceCaps nIndex values.
+@@ -343,14 +374,33 @@
+             /// </summary>
+             PLANES = 14,
+         }
+-  
+-        [DllImport("gdi32.dll", SetLastError = true, ExactSpelling = true, CharSet = CharSet.Auto)]
+-        public static extern int GetDeviceCaps(HandleRef hDC, int nIndex);
+-      
++
++        [DllImport("gdi32.dll", EntryPoint = "GetDeviceCaps", SetLastError = true, ExactSpelling = true, CharSet = CharSet.Auto)]
++        private static extern int IntGetDeviceCaps(HandleRef hDC, int nIndex);
++        public static int GetDeviceCaps(HandleRef hDC, int nIndex)
++        {
++            if (!OperatingSystem.IsWindows())
++            {
++                return nIndex switch
++                {
++                    (int)DeviceCap.BITSPIXEL => 32,
++                    (int)DeviceCap.PLANES => 1,
++                    _ => 0,
++                };
++            }
++
++            return IntGetDeviceCaps(hDC, nIndex);
++        }
++
+         [DllImport("user32.dll", SetLastError = true, ExactSpelling = true, EntryPoint = "GetDC", CharSet = CharSet.Auto)]
+         private static extern IntPtr IntGetDC(HandleRef hWnd);
+         public static IntPtr GetDC(HandleRef hWnd)
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                return new IntPtr(1);
++            }
++
+             IntPtr hDc = IntGetDC(hWnd);
+             if (hDc == IntPtr.Zero)
+             {
+@@ -359,11 +409,16 @@
+ 
+             return HandleCollector.Add(hDc, NativeMethods.CommonHandles.HDC);
+         }
+-       
++
+         [DllImport("user32.dll", ExactSpelling = true, EntryPoint = "ReleaseDC", CharSet = CharSet.Auto)]
+         private static extern int IntReleaseDC(HandleRef hWnd, HandleRef hDC);
+         public static int ReleaseDC(HandleRef hWnd, HandleRef hDC)
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                return 1;
++            }
++
+             HandleCollector.Remove((IntPtr)hDC, NativeMethods.CommonHandles.HDC);
+             return IntReleaseDC(hWnd, hDC);
+         }
