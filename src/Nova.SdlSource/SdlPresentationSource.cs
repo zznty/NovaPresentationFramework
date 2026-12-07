@@ -62,6 +62,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     private static IntraAppDragContext? s_activeIntraAppDrag;
 
     private DpiScale _currentDpiScale = new(1, 1);
+    private bool _isMaximizedOrMinimized;
+    private (int X, int Y, int Width, int Height)? _restoreBounds;
+    private bool _dragMoveActive;
+    private Nova.Geometry.Point _dragMoveLastGlobal;
+    private bool _dragMoveCaptured;
 
     /// <summary>Raised when SDL3 delivers an IME composition/preedit update (<c>SDL_EVENT_TEXT_EDITING</c>).</summary>
     public event EventHandler<TextEditingEventArgs>? TextEditing;
@@ -290,6 +295,62 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             {
                 SetLayoutSize();
             }
+        }
+
+        if (!_isMaximizedOrMinimized && GetPlacement(out int rx, out int ry, out int rw, out int rh))
+        {
+            _restoreBounds = (rx, ry, rw, rh);
+        }
+    }
+
+    public bool GetRestorePlacement(out int x, out int y, out int width, out int height)
+    {
+        if (_isMaximizedOrMinimized && _restoreBounds is { } saved)
+        {
+            (x, y, width, height) = saved;
+            return true;
+        }
+
+        return GetPlacement(out x, out y, out width, out height);
+    }
+
+    public void SetRestorePlacement(int x, int y, int width, int height)
+    {
+        _restoreBounds = (x, y, width, height);
+        if (!_isMaximizedOrMinimized)
+        {
+            SetBounds(x, y, width, height, move: true, resize: true);
+        }
+    }
+
+    public void BeginDragMove()
+    {
+        if (DisposedFlag || Frame.Window is not { } window)
+        {
+            return;
+        }
+
+        _dragMoveActive = true;
+        _dragMoveLastGlobal = Frame.Host?.GetGlobalMousePosition() ?? window.Position;
+        if (!window.IsMouseCaptured)
+        {
+            window.CaptureMouse(true);
+            _dragMoveCaptured = true;
+        }
+    }
+
+    private void EndDragMove()
+    {
+        if (!_dragMoveActive)
+        {
+            return;
+        }
+
+        _dragMoveActive = false;
+        if (_dragMoveCaptured)
+        {
+            _dragMoveCaptured = false;
+            Frame.Window?.CaptureMouse(false);
         }
     }
 
@@ -919,6 +980,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         // state from them without calling back into this provider.
         DisposedFlag = true;
 
+        EndDragMove();
         CancelActiveComposition();
         if (s_activeIntraAppDrag is { } activeDrag && ReferenceEquals(activeDrag.Source, this))
         {
@@ -1009,6 +1071,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 break;
             case SdlEventKind.WindowFocusLost:
                 IsActive = false;
+                EndDragMove();
                 CancelActiveComposition();
                 _ = DispatchMessageHook(WM_ACTIVATE, IntPtr.Zero, IntPtr.Zero);
                 if (Keyboard.PrimaryDevice.ActiveSource == this)
@@ -1077,17 +1140,36 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
                 break;
             case SdlEventKind.WindowDisplayChanged:
-                double scale = Frame.Window?.DisplayScale ?? 1.0;
-                if (Math.Abs(scale - _currentDpiScale.DpiScaleX) > double.Epsilon)
+            case SdlEventKind.WindowDisplayScaleChanged:
+                ApplyDisplayScaleChange();
+                break;
+            case SdlEventKind.WindowPixelSizeChanged:
+                if (Frame.Window is { } resizedWin && !resizedWin.PixelSize.IsEmpty)
                 {
-                    DpiScale oldDpi = _currentDpiScale;
-                    _currentDpiScale = new DpiScale(scale, scale);
-                    DpiChanged?.Invoke(this, new HwndDpiChangedEventArgs(oldDpi, _currentDpiScale, System.Windows.Rect.Empty));
+                    Frame.ResizePresenter(resizedWin.PixelSize);
+                    if (IsLayoutActive() && StoredSizeToContent != SizeToContent.WidthAndHeight)
+                    {
+                        SetLayoutSize();
+                    }
                 }
 
-                CompositionTarget.ApplyScale(scale);
                 break;
             case SdlEventKind.MouseMoved:
+                if (_dragMoveActive && Frame.Window is { } dragWin)
+                {
+                    Nova.Geometry.Point currentGlobal = Frame.Host?.GetGlobalMousePosition()
+                        ?? new Nova.Geometry.Point(dragWin.Position.X + ev.Position.X, dragWin.Position.Y + ev.Position.Y);
+                    int dx = (int)Math.Round(currentGlobal.X - _dragMoveLastGlobal.X);
+                    int dy = (int)Math.Round(currentGlobal.Y - _dragMoveLastGlobal.Y);
+                    if (dx != 0 || dy != 0)
+                    {
+                        _dragMoveLastGlobal = currentGlobal;
+                        dragWin.SetPosition((int)Math.Round(dragWin.Position.X) + dx, (int)Math.Round(dragWin.Position.Y) + dy);
+                    }
+
+                    break;
+                }
+
                 if (s_activeIntraAppDrag is { } moveDrag)
                 {
                     // Mid-drag moves feed the drag loop, not the input pipeline
@@ -1100,6 +1182,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.MouseButtonDown:
             case SdlEventKind.MouseButtonUp:
             case SdlEventKind.MouseWheel:
+                if (ev.Kind == SdlEventKind.MouseButtonUp && ev.MouseButton == Nova.Sdl.MouseButton.Left && _dragMoveActive)
+                {
+                    EndDragMove();
+                }
+
                 if (ev.Kind == SdlEventKind.MouseButtonUp && ev.MouseButton == Nova.Sdl.MouseButton.Left && s_activeIntraAppDrag is { } upDrag)
                 {
                     upDrag.OnDrop(this, DevicePixelsToDip(ev.Position));
@@ -1307,17 +1394,41 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                     break;
                 }
             case SdlEventKind.WindowMaximized:
+                if (!_isMaximizedOrMinimized && GetPlacement(out int mx, out int my, out int mw, out int mh))
+                {
+                    _restoreBounds = (mx, my, mw, mh);
+                }
+
+                _isMaximizedOrMinimized = true;
                 // WM_SIZE wParam = SIZE_MAXIMIZED (2): Window.WmSizeChanged raises StateChanged
                 // and tracks IsMaximized, so the WPF window state follows the WM's maximize.
                 _ = DispatchMessageHook(0x0005 /* WM_SIZE */, new IntPtr(2), IntPtr.Zero);
                 break;
             case SdlEventKind.WindowMinimized:
+                if (!_isMaximizedOrMinimized && GetPlacement(out int nx, out int ny, out int nw, out int nh))
+                {
+                    _restoreBounds = (nx, ny, nw, nh);
+                }
+
+                _isMaximizedOrMinimized = true;
                 _ = DispatchMessageHook(0x0005 /* WM_SIZE */, new IntPtr(1), IntPtr.Zero); // SIZE_MINIMIZED
                 break;
             case SdlEventKind.WindowRestored:
+                _isMaximizedOrMinimized = false;
                 _ = DispatchMessageHook(0x0005 /* WM_SIZE */, IntPtr.Zero, IntPtr.Zero); // SIZE_RESTORED
                 break;
             case SdlEventKind.WindowResized:
+                if (!_isMaximizedOrMinimized)
+                {
+                    if (GetPlacement(out int rx, out int ry, out int rw, out int rh))
+                    {
+                        _restoreBounds = (rx, ry, rw, rh);
+                    }
+
+                    IntPtr sizeLParam = new(((PixelHeight & 0xFFFF) << 16) | (PixelWidth & 0xFFFF));
+                    _ = DispatchMessageHook(0x0005 /* WM_SIZE */, IntPtr.Zero, sizeLParam);
+                }
+
                 if (IsLayoutActive() && StoredSizeToContent != SizeToContent.WidthAndHeight)
                 {
                     SetLayoutSize();
@@ -1339,10 +1450,15 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 break;
             case SdlEventKind.WindowMoved:
                 Frame.Window?.SetObservedPosition(ev.Position);
+                if (!_isMaximizedOrMinimized && GetPlacement(out int mvx, out int mvy, out int mvw, out int mvh))
+                {
+                    _restoreBounds = (mvx, mvy, mvw, mvh);
+                }
+
                 _ = DispatchMessageHook(
                     0x0003 /* WM_MOVE */,
                     IntPtr.Zero,
-                    new IntPtr(((int)ev.Position.Y << 16) | ((int)ev.Position.X & 0xFFFF)));
+                    new IntPtr(((PixelTop & 0xFFFF) << 16) | (PixelLeft & 0xFFFF)));
                 break;
             default:
                 break;
@@ -1661,7 +1777,40 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         }
 
         window.SetBordered(resolver is null);
-        window.SetHitTest(resolver is null ? null : p => (Nova.Sdl.HitTestRegion)resolver(new System.Windows.Point(p.X, p.Y)));
+        window.SetHitTest(resolver is null ? null : p => (Nova.Sdl.HitTestRegion)resolver(WindowCoordToDip(p)));
+    }
+
+    internal System.Windows.Point WindowCoordToDip(Nova.Geometry.Point windowPoint)
+    {
+        double density = Frame.Window?.PixelDensity is > 0 and double d ? d : 1.0;
+        return CompositionTarget.TransformFromDevice.Transform(
+            new System.Windows.Point(windowPoint.X * density, windowPoint.Y * density));
+    }
+
+    private void ApplyDisplayScaleChange()
+    {
+        Frame.Window?.RefreshMetrics();
+        double scale = Frame.Window?.DisplayScale ?? 1.0;
+        CompositionTarget.ApplyScale(scale);
+        if (Math.Abs(scale - _currentDpiScale.DpiScaleX) > double.Epsilon)
+        {
+            DpiScale oldDpi = _currentDpiScale;
+            _currentDpiScale = new DpiScale(scale, scale);
+            System.Windows.Rect suggested = GetPlacement(out int x, out int y, out int w, out int h)
+                ? new System.Windows.Rect(x, y, w, h)
+                : System.Windows.Rect.Empty;
+            DpiChanged?.Invoke(this, new HwndDpiChangedEventArgs(oldDpi, _currentDpiScale, suggested));
+        }
+
+        if (Frame.Window is { } window && !window.PixelSize.IsEmpty)
+        {
+            Frame.ResizePresenter(window.PixelSize);
+        }
+
+        if (IsLayoutActive())
+        {
+            SetLayoutSize();
+        }
     }
 
     public bool SetCursor(Cursor cursor)

@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0067-linux-window-restore-minmax-dragmove-taskbar.patch` — Wire Linux RestoreBounds, MinMax, DragMove, and skip hidden-owner Vulkan window for ShowInTaskbar=false.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs`, generated against the intermediate state after 0066-linux-mouse-deactivate-dnd-coords.
+
 - `0066-linux-mouse-deactivate-dnd-coords.patch` — Clear Linux mouse button state on Deactivate and translate drop coordinates from root DIP to target DIP.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs`,

@@ -233,6 +233,83 @@ public sealed partial class WindowTextBlockTests
         }
     }
 
+    [Fact]
+    public void Window_RestoreBounds_PreservesNormalSizeWhileMaximized()
+    {
+        var window = new Window
+        {
+            Width = 320,
+            Height = 200,
+            Content = new TextBlock { Text = "restore bounds" },
+        };
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+            source.SetBounds(50, 60, 320, 200, move: true, resize: true);
+
+            // Maximize and grow window bounds as compositor would.
+            source.Dispatch(new SdlEvent(SdlEventKind.WindowMaximized, new WindowHandle(source.Handle), default, Nova.Geometry.Vector.Zero, Nova.Sdl.MouseButton.None, 0, null));
+            source.SetBounds(0, 0, 1280, 720, move: false, resize: true);
+
+            Assert.Equal(WindowState.Maximized, window.WindowState);
+            Rect restore = window.RestoreBounds;
+            Assert.Equal(320, restore.Width, 1);
+            Assert.Equal(200, restore.Height, 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void Window_InteractiveWindowResized_UpdatesWindowWidthAndHeight()
+    {
+        var window = new Window
+        {
+            Width = 240,
+            Height = 160,
+            Content = new TextBlock { Text = "resize me" },
+        };
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+            source.SetBounds(0, 0, 420, 300, move: false, resize: true);
+            source.Dispatch(new SdlEvent(SdlEventKind.WindowResized, new WindowHandle(source.Handle), default, new Nova.Geometry.Vector(420, 300), Nova.Sdl.MouseButton.None, 0, null));
+
+            Assert.Equal(420, window.Width, 1);
+            Assert.Equal(300, window.Height, 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void Window_ShowInTaskbarFalse_DoesNotCreateExtraPresentationSource()
+    {
+        int before = PresentationSource.CurrentSources.Cast<PresentationSource>().Count();
+        var window = new Window
+        {
+            Width = 200,
+            Height = 100,
+            ShowInTaskbar = false,
+            Content = new TextBlock { Text = "no taskbar" },
+        };
+        window.Show();
+        try
+        {
+            Assert.Equal(before + 1, PresentationSource.CurrentSources.Cast<PresentationSource>().Count());
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private static unsafe void PushMouseUp(SdlPresentationSource source, float x, float y)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)source.Handle);

@@ -1,0 +1,199 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+index e1265af..c6b7d3d 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+@@ -257,6 +257,10 @@
+                         UnsafeNativeMethods.SendMessage( Handle, WindowMessage.WM_SYSCOMMAND, (IntPtr)NativeMethods.SC_MOUSEMOVE, IntPtr.Zero);
+                         UnsafeNativeMethods.SendMessage( Handle, WindowMessage.WM_LBUTTONUP, IntPtr.Zero, IntPtr.Zero);
+                     }
++                    else
++                    {
++                        _swh?.HwndSourceWindow?.BeginDragMove();
++                    }
+                 }
+             }
+             else
+@@ -2566,6 +2570,10 @@
+                 SdlPresentationSource source = new SdlPresentationSource(param);
+ 
+                 _swh = new SourceWindowHelper(source);
++                if (!OperatingSystem.IsWindows())
++                {
++                    SyncLinuxMinMaxSize();
++                }
+                 source.SizeToContentChanged += new EventHandler(OnSourceSizeToContentChanged);
+ 
+                 // since we created the window with the style, mark
+@@ -4001,7 +4009,7 @@
+             {
+                 // SDL positions are already screen co-ods, so no work-area transform is needed.
+                 if (hwndHandle == Handle && _swh?.HwndSourceWindow is { } source
+-                    && source.GetPlacement(out int x, out int y, out int width, out int height))
++                    && source.GetRestorePlacement(out int x, out int y, out int width, out int height))
+                 {
+                     return new Rect(x, y, width, height);
+                 }
+@@ -4289,9 +4297,10 @@
+             }
+ 
+             // If this call is removing the owner then we possibly need to reparent it with
+-            // the hidden window (ShowInTaskbar==false)
+-            // Once the hidden window is created we keep its icon in sync with the Window's.
+-            _ownerHandle = (IntPtr.Zero == ownerHandle && !ShowInTaskbar)
++            // the hidden window (ShowInTaskbar==false) on Windows. On Linux SDL has no
++            // hidden-owner taskbar suppression trick, and creating a second SdlPresentationSource
++            // would allocate an extra Vulkan device, swapchain, and live PresentationSource.
++            _ownerHandle = (OperatingSystem.IsWindows() && IntPtr.Zero == ownerHandle && !ShowInTaskbar)
+                 ? EnsureHiddenWindow().Handle
+                 : ownerHandle;
+ 
+@@ -5948,7 +5957,6 @@
+             Debug.Assert(w != null, "d must be typeof Window");
+             w.OnMinHeightChanged((double) e.NewValue);
+         }
+-
+         private void OnMinHeightChanged(double minHeight)
+         {
+             // this call ends up throwing an exception if accessing
+@@ -5956,6 +5964,12 @@
+             VerifyApiSupported();
+ 
+             ValidateLengthForHeightWidth(minHeight);
++
++            if (!OperatingSystem.IsWindows())
++            {
++                SyncLinuxMinMaxSize();
++            }
++
+             // Only trigger immediate size update when hwnd has been created and MinHeight is not Auto and MinHeight is
+             // greater then current HWND height.
+             // If hwnd hasn't been created, size will be controlled when it is created.
+@@ -5996,6 +6010,11 @@
+ 
+             ValidateLengthForHeightWidth(MaxHeight);
+ 
++            if (!OperatingSystem.IsWindows())
++            {
++                SyncLinuxMinMaxSize();
++            }
++
+             // Only trigger immediate size update when hwnd has been created and MaxHeight is not Auto and
+             // the HWND's height > MaxHeight
+             //
+@@ -6056,6 +6075,11 @@
+             // Move ValidateLengthForHeightWidth calls from property
+             // invalidation callback to PropertyMetadata
+             ValidateLengthForHeightWidth(minWidth);
++
++            if (!OperatingSystem.IsWindows())
++            {
++                SyncLinuxMinMaxSize();
++            }
+             // Only trigger immediate size update when hwnd has been created and MinWidth is not Auto and MinWidth is
+             // greater then current ActualWidth.
+             // If hwnd hasn't been created, size will be controlled when it is created.
+@@ -6095,6 +6119,11 @@
+             VerifyApiSupported();
+ 
+             ValidateLengthForHeightWidth(maxWidth);
++
++            if (!OperatingSystem.IsWindows())
++            {
++                SyncLinuxMinMaxSize();
++            }
+             // Only trigger immediate size update when hwnd has been created and MaxWidth is not Auto and
+             // ActualWidth > MaxWidth
+             //
+@@ -6118,22 +6147,46 @@
+             }
+         }
+ 
++        private void SyncLinuxMinMaxSize()
++        {
++            if (IsSourceWindowNull || IsCompositionTargetInvalid)
++            {
++                return;
++            }
++
++            SdlPresentationSource source = _swh?.HwndSourceWindow;
++            if (source is null)
++            {
++                return;
++            }
++
++            double minW = double.IsFinite(MinWidth) && MinWidth > 0 ? MinWidth : 0;
++            double minH = double.IsFinite(MinHeight) && MinHeight > 0 ? MinHeight : 0;
++            double maxW = double.IsFinite(MaxWidth) && MaxWidth > 0 ? MaxWidth : 0;
++            double maxH = double.IsFinite(MaxHeight) && MaxHeight > 0 ? MaxHeight : 0;
++
++            Point minDev = LogicalToDeviceUnits(new Point(minW, minH));
++            Point maxDev = LogicalToDeviceUnits(new Point(maxW, maxH));
++            source.SetMinMaxSize(
++                minW > 0 ? Math.Max(1, DoubleUtil.DoubleToInt(minDev.X)) : 0,
++                minH > 0 ? Math.Max(1, DoubleUtil.DoubleToInt(minDev.Y)) : 0,
++                maxW > 0 ? Math.Max(1, DoubleUtil.DoubleToInt(maxDev.X)) : 0,
++                maxH > 0 ? Math.Max(1, DoubleUtil.DoubleToInt(maxDev.Y)) : 0);
++        }
++
+         // Updates the restore bounds of the hwnd based on BoundsSpecified enum values
+         // OR-ing of BoundsSpecified enum is not supported.
+         private void UpdateHwndRestoreBounds(double newValue, BoundsSpecified specifiedRestoreBounds)
+         {
+             if (!OperatingSystem.IsWindows())
+             {
+-                // SDL3 has no separate restore placement; read the current placement, patch the
+-                // specified edge, and write it back. SDL co-ods are screen co-ods (no work-area
+-                // transform, unlike Get/SetWindowPlacement).
+                 SdlPresentationSource source = _swh?.HwndSourceWindow;
+                 if (source is null)
+                 {
+                     return;
+                 }
+ 
+-                if (!source.GetPlacement(out int x, out int y, out int width, out int height))
++                if (!source.GetRestorePlacement(out int x, out int y, out int width, out int height))
+                 {
+                     return;
+                 }
+@@ -6142,27 +6195,23 @@
+                 switch (specifiedRestoreBounds)
+                 {
+                     case BoundsSpecified.Height:
+-                        height = DoubleUtil.DoubleToInt(convertedDeviceValue);
++                        height = DoubleUtil.DoubleToInt((LogicalToDeviceUnits(new Point(0, newValue))).Y);
+                         break;
+                     case BoundsSpecified.Width:
+                         width = DoubleUtil.DoubleToInt(convertedDeviceValue);
+                         break;
+                     case BoundsSpecified.Top:
+-                        int currentHeight = height;
+                         y = DoubleUtil.DoubleToInt((LogicalToDeviceUnits(new Point(0, newValue))).Y);
+-                        height = currentHeight;
+                         break;
+                     case BoundsSpecified.Left:
+-                        int currentWidth = width;
+                         x = DoubleUtil.DoubleToInt(convertedDeviceValue);
+-                        width = currentWidth;
+                         break;
+                     default:
+                         Debug.Fail($"specifiedRestoreBounds can't be {specifiedRestoreBounds}");
+                         break;
+                 }
+ 
+-                source.SetBounds(x, y, width, height, move: true, resize: true);
++                source.SetRestorePlacement(x, y, width, height);
+                 return;
+             }
+ 
+@@ -6626,6 +6675,11 @@
+         /// </summary>
+         private void SetTaskbarStatus()
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                return;
++            }
++
+             if (!ShowInTaskbar) // don't show in taskbar
+             {
+                 // To remove the taskbar button for this window it needs to have a non-null parent

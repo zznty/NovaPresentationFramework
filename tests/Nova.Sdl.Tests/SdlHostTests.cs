@@ -704,6 +704,47 @@ public sealed partial class SdlHostTests
         Assert.Equal((uint)'a', ev.KeyScanCode);
         Assert.Equal((uint)Silk.NET.SDL.Scancode.ScancodeA, ev.HardwareScanCode);
     }
+
+    [Fact]
+    public void ScaleDeviceToWindow_AndBack_ConvertsUsingPixelDensity()
+    {
+        Assert.Equal(400, SdlWindow.ScaleDeviceToWindow(800, 2.0, positiveSize: true));
+        Assert.Equal(800, SdlWindow.ScaleWindowToDevice(400, 2.0));
+        Assert.Equal(200, SdlWindow.ScaleDeviceToWindow(300, 1.5, positiveSize: true));
+        Assert.Equal(1, SdlWindow.ScaleDeviceToWindow(1, 2.0, positiveSize: true));
+        Assert.Equal(0, SdlWindow.ScaleDeviceToWindow(0, 2.0, positiveSize: false));
+    }
+
+    [Fact]
+    public void Poll_DisplayScaleAndPixelSizeChanged_MapToSdlEvents()
+    {
+        using SdlHost host = new();
+        using SdlWindow window = host.CreateWindow(new WindowOptions { Title = "Nova.Sdl.Tests", Hidden = true });
+        while (host.Poll(out _))
+        {
+        }
+
+        unsafe
+        {
+            var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Handle.Value);
+            uint id = SdlApi.GetWindowID(sdlWindow);
+            var pixelEvt = new Silk.NET.SDL.Event
+            {
+                Window = new Silk.NET.SDL.WindowEvent { Type = Silk.NET.SDL.EventType.WindowPixelSizeChanged, WindowID = id }
+            };
+            var scaleEvt = new Silk.NET.SDL.Event
+            {
+                Window = new Silk.NET.SDL.WindowEvent { Type = Silk.NET.SDL.EventType.WindowDisplayScaleChanged, WindowID = id }
+            };
+            Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref pixelEvt)));
+            Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref scaleEvt)));
+        }
+
+        Assert.True(host.Poll(out SdlEvent first));
+        Assert.Equal(SdlEventKind.WindowPixelSizeChanged, first.Kind);
+        Assert.True(host.Poll(out SdlEvent second));
+        Assert.Equal(SdlEventKind.WindowDisplayScaleChanged, second.Kind);
+    }
 }
 
 public sealed partial class SdlHostTests

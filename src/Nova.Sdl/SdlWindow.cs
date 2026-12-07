@@ -87,6 +87,14 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
 
             Handle = new WindowHandle(ToNativeInt(_window));
             SdlId = SdlApi.GetWindowID(_window);
+            PixelDensity = QueryPixelDensity();
+            if (!IsPopup && PixelDensity > 1.0 && !options.Size.IsEmpty)
+            {
+                int logicalW = ScaleDeviceToWindow(options.Size.Width, PixelDensity, positiveSize: true);
+                int logicalH = ScaleDeviceToWindow(options.Size.Height, PixelDensity, positiveSize: true);
+                _ = SdlApi.SetWindowSize(_window, logicalW, logicalH);
+            }
+
             PixelSize = QueryPixelSize();
             Position = QueryPosition();
             DisplayScale = QueryDisplayScale();
@@ -133,6 +141,9 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
     public IReadOnlyList<string> RequiredInstanceExtensions { get; private set; }
 
     public double DisplayScale { get; private set; }
+
+    /// <summary>Ratio of device pixels to SDL window coordinates (1.0 on X11/offscreen, >1.0 on Wayland HiDPI).</summary>
+    public double PixelDensity { get; private set; } = 1.0;
 
     internal SdlHost? Host { get; set; }
 
@@ -342,7 +353,9 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
     public void SetPosition(int x, int y)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (SdlApi.SetWindowPosition(_window, ToPopupOffset(x, isX: true), ToPopupOffset(y, isX: false)))
+        int winX = ScaleDeviceToWindow(ToPopupOffset(x, isX: true), PixelDensity, positiveSize: false);
+        int winY = ScaleDeviceToWindow(ToPopupOffset(y, isX: false), PixelDensity, positiveSize: false);
+        if (SdlApi.SetWindowPosition(_window, winX, winY))
         {
             Position = new Point(x, y);
             return;
@@ -356,10 +369,12 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         Position = QueryPosition();
     }
 
-    /// <summary>Records a compositor-reported window position from a WindowMoved event.</summary>
+    /// <summary>Records a compositor-reported window position (in SDL window coordinates) from a WindowMoved event.</summary>
     public void SetObservedPosition(Point position)
     {
-        Position = position;
+        Position = new Point(
+            ScaleWindowToDevice((int)Math.Round(position.X), PixelDensity),
+            ScaleWindowToDevice((int)Math.Round(position.Y), PixelDensity));
     }
 
     public void SetPixelSize(int width, int height)
@@ -367,12 +382,21 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
-        if (!SdlApi.SetWindowSize(_window, width, height) && !IsUnsupported(out SdlException error))
+        int winW = ScaleDeviceToWindow(width, PixelDensity, positiveSize: true);
+        int winH = ScaleDeviceToWindow(height, PixelDensity, positiveSize: true);
+        if (SdlApi.SetWindowSize(_window, winW, winH))
+        {
+            PixelSize queried = QueryPixelSize();
+            PixelSize = !queried.IsEmpty ? queried : new PixelSize(width, height);
+            return;
+        }
+
+        if (!IsUnsupported(out SdlException error))
         {
             throw error;
         }
 
-        PixelSize = new PixelSize(width, height);
+        RefreshMetrics();
     }
 
     public void Show()
@@ -455,24 +479,24 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         }
     }
 
-    /// <summary>Sets the window's minimum client size in logical pixels (0 = unconstrained).</summary>
+    /// <summary>Sets the window's minimum client size in device pixels (0 = unconstrained).</summary>
     public void SetMinimumSize(int minWidth, int minHeight)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        int w = Math.Max(0, minWidth);
-        int h = Math.Max(0, minHeight);
+        int w = minWidth <= 0 ? 0 : ScaleDeviceToWindow(minWidth, PixelDensity, positiveSize: true);
+        int h = minHeight <= 0 ? 0 : ScaleDeviceToWindow(minHeight, PixelDensity, positiveSize: true);
         if (!SdlApi.SetWindowMinimumSize(_window, w, h) && !IsUnsupported(out SdlException error))
         {
             throw error;
         }
     }
 
-    /// <summary>Sets the window's maximum client size in logical pixels (0 = unconstrained).</summary>
+    /// <summary>Sets the window's maximum client size in device pixels (0 = unconstrained).</summary>
     public void SetMaximumSize(int maxWidth, int maxHeight)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        int w = Math.Max(0, maxWidth);
-        int h = Math.Max(0, maxHeight);
+        int w = maxWidth <= 0 ? 0 : ScaleDeviceToWindow(maxWidth, PixelDensity, positiveSize: true);
+        int h = maxHeight <= 0 ? 0 : ScaleDeviceToWindow(maxHeight, PixelDensity, positiveSize: true);
         if (!SdlApi.SetWindowMaximumSize(_window, w, h) && !IsUnsupported(out SdlException error))
         {
             throw error;
@@ -577,13 +601,14 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
             return false;
         }
 
+        double parentDensity = options.Parent.PixelDensity > 0 ? options.Parent.PixelDensity : 1.0;
         flags |= options.Popup == PopupKind.PopupMenu ? PopupMenuFlag : TooltipFlag;
         SilkWindow window = SdlApi.CreatePopupWindow(
             options.Parent._window,
-            options.X,
-            options.Y,
-            options.Size.Width,
-            options.Size.Height,
+            ScaleDeviceToWindow(options.X, parentDensity, positiveSize: false),
+            ScaleDeviceToWindow(options.Y, parentDensity, positiveSize: false),
+            ScaleDeviceToWindow(options.Size.Width, parentDensity, positiveSize: true),
+            ScaleDeviceToWindow(options.Size.Height, parentDensity, positiveSize: true),
             flags);
         if (window == default)
         {
@@ -594,11 +619,25 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         return true;
     }
 
-    internal void RefreshMetrics()
+    public void RefreshMetrics()
     {
+        PixelDensity = QueryPixelDensity();
         PixelSize = QueryPixelSize();
         Position = QueryPosition();
         DisplayScale = QueryDisplayScale();
+    }
+
+    public static int ScaleDeviceToWindow(int devicePixels, double pixelDensity, bool positiveSize)
+    {
+        double density = pixelDensity > 0 && double.IsFinite(pixelDensity) ? pixelDensity : 1.0;
+        int scaled = (int)Math.Round(devicePixels / density, MidpointRounding.AwayFromZero);
+        return positiveSize ? Math.Max(1, scaled) : scaled;
+    }
+
+    public static int ScaleWindowToDevice(int windowCoord, double pixelDensity)
+    {
+        double density = pixelDensity > 0 && double.IsFinite(pixelDensity) ? pixelDensity : 1.0;
+        return (int)Math.Round(windowCoord * density, MidpointRounding.AwayFromZero);
     }
 
     private Point QueryPosition()
@@ -609,6 +648,9 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         {
             throw Error();
         }
+
+        x = ScaleWindowToDevice(x, PixelDensity);
+        y = ScaleWindowToDevice(y, PixelDensity);
 
         // Popup positions are parent-relative; convert back to screen coordinates so the
         // managed Position contract is uniform.
@@ -642,6 +684,12 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
     {
         float scale = SdlApi.GetWindowDisplayScale(_window);
         return scale > 0 ? scale : 1;
+    }
+
+    private double QueryPixelDensity()
+    {
+        float density = SdlApi.GetWindowPixelDensity(_window);
+        return density > 0 && float.IsFinite(density) ? density : 1.0;
     }
 
     private unsafe SurfaceHandle CreateSurfaceNative(InstanceHandle instance)

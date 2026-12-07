@@ -88,6 +88,7 @@ SERIES=(
     0064-linux-window-topmost-modal
     0065-linux-app-activation
     0066-linux-mouse-deactivate-dnd-coords
+    0067-linux-window-restore-minmax-dragmove-taskbar
 
 
 

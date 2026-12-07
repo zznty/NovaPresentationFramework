@@ -1317,6 +1317,20 @@ public sealed partial class SdlPresentationSourceTests
         Assert.Equal(30.0, droppedPos.Value.Y, 1);
     }
 
+    [Fact]
+    public void WindowCoordToDip_HiDpiScale_DividesByTransformFromDevice()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size * 2, Size * 2),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        source.CompositionTarget.ApplyScale(2.0);
+
+        System.Windows.Point dip = source.WindowCoordToDip(new Nova.Geometry.Point(100, 60));
+        Assert.Equal(50.0, dip.X, 1);
+        Assert.Equal(30.0, dip.Y, 1);
+    }
+
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Value);

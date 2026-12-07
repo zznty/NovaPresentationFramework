@@ -486,7 +486,7 @@ public sealed class SdlHost : IDisposable
         var type = (EventType)raw.Type;
         if (type is >= EventType.WindowFirst and <= EventType.WindowLast
             && _windowsById.TryGetValue(raw.Window.WindowID, out SdlWindow? window)
-            && type is EventType.WindowResized or EventType.WindowPixelSizeChanged or EventType.WindowDisplayScaleChanged or EventType.WindowMoved)
+            && type is EventType.WindowResized or EventType.WindowPixelSizeChanged or EventType.WindowDisplayScaleChanged or EventType.WindowDisplayChanged or EventType.WindowMoved)
         {
             window.RefreshMetrics();
             if (type == EventType.WindowMoved)
@@ -576,6 +576,8 @@ public sealed class SdlHost : IDisposable
             (uint)EventType.WindowFocusLost => MapWindowEvent(raw.Window, SdlEventKind.WindowFocusLost),
             (uint)EventType.WindowExposed => MapWindowEvent(raw.Window, SdlEventKind.WindowExposed),
             (uint)EventType.WindowDisplayChanged => MapWindowEvent(raw.Window, SdlEventKind.WindowDisplayChanged),
+            (uint)EventType.WindowPixelSizeChanged => MapWindowEvent(raw.Window, SdlEventKind.WindowPixelSizeChanged),
+            (uint)EventType.WindowDisplayScaleChanged => MapWindowEvent(raw.Window, SdlEventKind.WindowDisplayScaleChanged),
             (uint)EventType.WindowMouseLeave => MapWindowEvent(raw.Window, SdlEventKind.MouseLeft),
             (uint)EventType.MouseMotion => MapMouseEvent(raw.Motion),
             (uint)EventType.MouseButtonDown => MapButtonEvent(raw.Button, SdlEventKind.MouseButtonDown),
