@@ -12,7 +12,8 @@ public sealed class DesktopPalette(
     SystemFontMetrics? font,
     int? pixelsPerInch,
     int? accentColorRef,
-    bool? isDark)
+    bool? isDark,
+    bool? isHighContrast = null)
 {
     private readonly Dictionary<int, int> _colors = [with(colors)];
 
@@ -29,8 +30,10 @@ public sealed class DesktopPalette(
 
     public bool? IsDark { get; } = isDark;
 
-    /// <summary>True when no source produced any color, font, DPI, accent, or dark-mode preference.</summary>
-    public bool IsEmpty => _colors.Count == 0 && Font is null && PixelsPerInch is null && AccentColorRef is null && IsDark is null;
+    public bool? IsHighContrast { get; } = isHighContrast;
+
+    /// <summary>True when no source produced any color, font, DPI, accent, dark-mode, or high-contrast preference.</summary>
+    public bool IsEmpty => _colors.Count == 0 && Font is null && PixelsPerInch is null && AccentColorRef is null && IsDark is null && IsHighContrast is null;
 
     /// <summary>Gets a defined slot's COLORREF. Returns <c>false</c> when the slot is not backed by a source.</summary>
     public bool TryGetColor(int systemColorIndex, out int colorRef)
@@ -38,19 +41,23 @@ public sealed class DesktopPalette(
         return _colors.TryGetValue(systemColorIndex, out colorRef);
     }
 
-    /// <summary>NONCLIENTMETRICS with the desktop font and the Classic chrome metrics.</summary>
-    public static NonClientMetrics ToNonClientMetrics(SystemFontMetrics font)
+    /// <summary>NONCLIENTMETRICS with the desktop font and DPI-scaled Classic chrome metrics.</summary>
+    public static NonClientMetrics ToNonClientMetrics(SystemFontMetrics font, int pixelsPerInch = 96)
     {
+        int Scale(int v) => pixelsPerInch == 96
+            ? v
+            : Math.Max(1, (int)Math.Round(v * (pixelsPerInch / 96.0), MidpointRounding.AwayFromZero));
+
         return new NonClientMetrics(
-            borderWidth: 1,
-            scrollWidth: 17,
-            scrollHeight: 17,
-            captionWidth: 36,
-            captionHeight: 23,
-            smallCaptionWidth: 22,
-            smallCaptionHeight: 22,
-            menuWidth: 17,
-            menuHeight: 20,
+            borderWidth: Scale(1),
+            scrollWidth: Scale(17),
+            scrollHeight: Scale(17),
+            captionWidth: Scale(36),
+            captionHeight: Scale(23),
+            smallCaptionWidth: Scale(22),
+            smallCaptionHeight: Scale(22),
+            menuWidth: Scale(17),
+            menuHeight: Scale(20),
             captionFont: font,
             smallCaptionFont: font,
             menuFont: font,

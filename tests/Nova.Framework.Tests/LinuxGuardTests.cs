@@ -182,6 +182,21 @@ public sealed partial class WindowTextBlockTests
         }
     }
 
+    [Fact]
+    public void SystemParameters_IconMetricsCaptionHeightSpiAndAero2CornerRadius_WorkOnLinux()
+    {
+        Assert.True(SystemParameters.IconHorizontalSpacing > 0);
+        Assert.True(SystemParameters.IconVerticalSpacing > 0);
+        Assert.True(SystemParameters.IconTitleWrap);
+        Assert.Equal(23.0, SystemParameters.WindowCaptionHeight, 1);
+        Assert.Equal(400, SystemParameters.MenuShowDelay);
+        Assert.Equal(31, SystemParameters.KeyboardSpeed);
+        Assert.True(SystemParameters.DropShadow);
+        // Under default Aero2 theme, WindowCornerRadius must be non-zero (Aero/Aero2 branch).
+        CornerRadius radius = SystemParameters.WindowCornerRadius;
+        Assert.True(radius.TopLeft > 0, $"expected non-zero Aero2 WindowCornerRadius, got {radius}");
+    }
+
     private sealed class StubHwndHost : HwndHost
     {
         protected override HandleRef BuildWindowCore(HandleRef hwndParent)

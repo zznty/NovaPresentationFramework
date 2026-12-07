@@ -1,0 +1,51 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemParameters.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemParameters.cs
+index 45a5a78..9abd1d6 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemParameters.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemParameters.cs
+@@ -5608,6 +5608,7 @@
+                                 cornerRadius = new CornerRadius(6, 6, 0, 0);
+                                 break;
+                             case "AERO":
++                            case "AERO2":
+                                 // Aero has two cases.  One with glass and one without...
+                                 if (Standard.NativeMethods.DwmIsCompositionEnabled())
+                                 {
+diff --git a/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/UnsafeNativeMethodsOther.cs b/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/UnsafeNativeMethodsOther.cs
+index 7b6e81b..55343ac 100644
+--- a/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/UnsafeNativeMethodsOther.cs
++++ b/src/Microsoft.DotNet.Wpf/src/Shared/MS/Win32/UnsafeNativeMethodsOther.cs
+@@ -656,8 +656,32 @@
+         [DllImport(ExternDll.User32, CharSet = CharSet.Auto, BestFitMapping = false)]
+         internal static extern bool SystemParametersInfo(int nAction, int nParam, [In, Out] NativeMethods.ANIMATIONINFO anim, int nUpdate);
+ 
+-        [DllImport(ExternDll.User32, CharSet = CharSet.Auto, BestFitMapping = false, ThrowOnUnmappableChar = true)]
+-        internal static extern bool SystemParametersInfo(int nAction, int nParam, [In, Out] NativeMethods.ICONMETRICS metrics, int nUpdate);
++        [DllImport(ExternDll.User32, EntryPoint = "SystemParametersInfo", CharSet = CharSet.Auto, BestFitMapping = false, ThrowOnUnmappableChar = true)]
++        private static extern bool SystemParametersInfoIconMetricsNative(int nAction, int nParam, [In, Out] NativeMethods.ICONMETRICS metrics, int nUpdate);
++
++        internal static bool SystemParametersInfo(int nAction, int nParam, NativeMethods.ICONMETRICS metrics, int nUpdate)
++        {
++            if (!OperatingSystem.IsWindows())
++            {
++                if (metrics != null)
++                {
++                    metrics.iHorzSpacing = Nova.SystemTheme.HostTheme.GetSystemMetric(Nova.SystemTheme.SystemMetricIndex.CxIconSpacing);
++                    metrics.iVertSpacing = Nova.SystemTheme.HostTheme.GetSystemMetric(Nova.SystemTheme.SystemMetricIndex.CyIconSpacing);
++                    metrics.iTitleWrap = 1;
++                    Nova.SystemTheme.SystemFontMetrics font = Nova.SystemTheme.HostTheme.NonClient.MessageFont;
++                    metrics.lfFont = new NativeMethods.LOGFONT
++                    {
++                        lfFaceName = font.FaceName,
++                        lfHeight = font.Height,
++                        lfWeight = font.Weight,
++                    };
++                }
++
++                return true;
++            }
++
++            return SystemParametersInfoIconMetricsNative(nAction, nParam, metrics, nUpdate);
++        }
+ 
+ 
+         //---------------------------------------------------------------------------

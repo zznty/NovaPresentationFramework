@@ -42,6 +42,9 @@ public interface IHostMetrics
     /// <summary>Optional dark-mode signal from the desktop environment (<c>null</c> = unknown/light).</summary>
     public bool? IsDarkTheme => null;
 
+    /// <summary>Optional high-contrast signal from the desktop environment (<c>null</c> = unknown/off).</summary>
+    public bool? IsHighContrast => null;
+
     /// <summary>Optional Win32 <c>COLORREF</c> (0x00BBGGRR) desktop accent color (<c>null</c> = default).</summary>
     public int? AccentColorRef => null;
 }

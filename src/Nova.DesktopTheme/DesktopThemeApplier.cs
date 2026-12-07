@@ -116,7 +116,8 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
     public static IHostMetrics? ApplyToProvider(IHostMetrics? inner, DesktopThemeApplier applier)
     {
         ArgumentNullException.ThrowIfNull(applier);
-        DesktopPalette palette = applier.Load();
+        int? displayDpi = inner is { PixelsPerInch: > 0 } ? inner.PixelsPerInch : null;
+        DesktopPalette palette = applier.Load(displayDpi);
         if (palette.IsEmpty)
         {
             // No theme data: deactivate the desktop palette entirely (a source that
@@ -135,6 +136,12 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
     /// <summary>Merges the source chain per-slot (first source wins) into a palette.</summary>
     public DesktopPalette Load()
     {
+        return Load(displayDpi: null);
+    }
+
+    /// <summary>Merges the source chain per-slot (first source wins) into a palette at the given display DPI.</summary>
+    public DesktopPalette Load(int? displayDpi)
+    {
         var merged = new ThemeData();
         foreach (IThemeSource source in sources)
         {
@@ -152,8 +159,9 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
             colors[slot] = color.ToColorRef();
         }
 
-        SystemFontMetrics? font = ToFontMetrics(merged.FontFamily, merged.FontPointSize, merged.FontWeight, merged.PixelsPerInch ?? 96);
-        return new DesktopPalette(colors, font, merged.PixelsPerInch, merged.AccentColorRef, merged.IsDark);
+        int effectiveDpi = displayDpi is > 0 ? displayDpi.Value : (merged.PixelsPerInch ?? 96);
+        SystemFontMetrics? font = ToFontMetrics(merged.FontFamily, merged.FontPointSize, merged.FontWeight, effectiveDpi);
+        return new DesktopPalette(colors, font, merged.PixelsPerInch, merged.AccentColorRef, merged.IsDark, merged.IsHighContrast);
     }
 
     /// <summary>
@@ -162,7 +170,8 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
     /// </summary>
     public DesktopPalette Reload()
     {
-        return Load();
+        int? dpi = LastAppliedProvider is { PixelsPerInch: > 0 } p ? p.PixelsPerInch : null;
+        return Load(dpi);
     }
 
     private static void Merge(ThemeData target, ThemeData contribution)
@@ -181,6 +190,7 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
         target.PixelsPerInch ??= contribution.PixelsPerInch;
         target.AccentColorRef ??= contribution.AccentColorRef;
         target.IsDark ??= contribution.IsDark;
+        target.IsHighContrast ??= contribution.IsHighContrast;
     }
 
     private static void SynthesizeBevels(ThemeData data)

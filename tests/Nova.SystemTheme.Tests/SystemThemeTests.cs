@@ -194,13 +194,47 @@ public sealed class SystemThemeTests
         }
     }
 
-    private sealed class DarkAccentMetrics(bool? isDark, int? accentColorRef) : IHostMetrics
+    [Fact]
+    public void SystemMetrics_ScaleWithDpi_AndCaptionAndSpiDefaultsMatchWin32()
     {
-        public int PixelsPerInch => 96;
+        Assert.Equal(4, SystemMetricIndex.CyCaption);
+        Assert.Equal(51, SystemMetricIndex.CySmCaption);
+        Assert.Equal(400, HostTheme.GetIntParameter(0x006A)); // SPI_GETMENUSHOWDELAY
+        Assert.Equal(31, HostTheme.GetIntParameter(0x000A));  // SPI_GETKEYBOARDSPEED
+        Assert.Equal(1, HostTheme.GetIntParameter(0x0016));   // SPI_GETKEYBOARDDELAY
+        Assert.Equal(400, HostTheme.GetIntParameter(0x0066)); // SPI_GETMOUSEHOVERTIME
+        Assert.True(HostTheme.GetBoolParameter(0x1024));      // SPI_GETDROPSHADOW
+
+        try
+        {
+            HostTheme.SetProvider(new DarkAccentMetrics(isDark: false, accentColorRef: null, dpi: 96, isHighContrast: false));
+            Assert.Equal(17, HostTheme.GetSystemMetric(SystemMetricIndex.CxVScroll));
+            Assert.Equal(23, HostTheme.GetSystemMetric(SystemMetricIndex.CyCaption));
+            Assert.Equal(19, HostTheme.GetSystemMetric(SystemMetricIndex.CySmCaption));
+            Assert.Equal(-12, HostTheme.NonClient.MessageFont.Height);
+            Assert.False(HostTheme.IsHighContrast);
+
+            HostTheme.SetProvider(new DarkAccentMetrics(isDark: true, accentColorRef: null, dpi: 192, isHighContrast: true));
+            Assert.Equal(34, HostTheme.GetSystemMetric(SystemMetricIndex.CxVScroll));
+            Assert.Equal(46, HostTheme.GetSystemMetric(SystemMetricIndex.CyCaption));
+            Assert.Equal(38, HostTheme.GetSystemMetric(SystemMetricIndex.CySmCaption));
+            Assert.Equal(-24, HostTheme.NonClient.MessageFont.Height);
+            Assert.True(HostTheme.IsHighContrast);
+        }
+        finally
+        {
+            HostTheme.SetProvider(null);
+        }
+    }
+
+    private sealed class DarkAccentMetrics(bool? isDark, int? accentColorRef, int dpi = 96, bool? isHighContrast = null) : IHostMetrics
+    {
+        public int PixelsPerInch => dpi;
         public int DoubleClickTime => 500;
         public void GetWorkArea(out int left, out int top, out int right, out int bottom) { left = 0; top = 0; right = 1920; bottom = 1080; }
         public int GetSystemMetric(int index) => 0;
         public bool? IsDarkTheme => isDark;
+        public bool? IsHighContrast => isHighContrast;
         public int? AccentColorRef => accentColorRef;
     }
 }

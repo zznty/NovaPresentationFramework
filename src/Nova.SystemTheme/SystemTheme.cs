@@ -157,6 +157,9 @@ public static class HostTheme
     {
         return action switch
         {
+            0x0026 => true, // SPI_GETDRAGFULLWINDOWS
+            0x004A => true, // SPI_GETFONTSMOOTHING
+            0x1024 => true, // SPI_GETDROPSHADOW
             0x1042 => true, // SPI_GETCLIENTAREAANIMATION
             _ => false
         };
@@ -166,9 +169,17 @@ public static class HostTheme
     {
         return action switch
         {
-            0x0068 => 3, // SPI_GETWHEELSCROLLLINES (Win32/WPF default = 3 lines per notch)
-            0x006C => 3, // SPI_GETWHEELSCROLLCHARS
-            0x2006 => 1, // SPI_GETCARETWIDTH (1px visible caret)
+            0x0005 => 1,   // SPI_GETBORDER
+            0x000A => 31,  // SPI_GETKEYBOARDSPEED (Win32 default 31 -> ~33ms repeat)
+            0x0016 => 1,   // SPI_GETKEYBOARDDELAY
+            0x0066 => 400, // SPI_GETMOUSEHOVERTIME
+            0x0068 => 3,   // SPI_GETWHEELSCROLLLINES (Win32/WPF default = 3 lines per notch)
+            0x006A => 400, // SPI_GETMENUSHOWDELAY (Win32 default = 400ms)
+            0x006C => 3,   // SPI_GETWHEELSCROLLCHARS
+            0x2004 => 3,   // SPI_GETFOREGROUNDFLASHCOUNT
+            0x2006 => 1,   // SPI_GETCARETWIDTH (1px visible caret)
+            0x200E => 1,   // SPI_GETFOCUSBORDERWIDTH
+            0x200F => 1,   // SPI_GETFOCUSBORDERHEIGHT
             _ => 0
         };
     }
@@ -188,9 +199,19 @@ public static class HostTheme
         provider.GetWorkArea(out left, out top, out right, out bottom);
     }
 
+    private static int ScaleMetric(int valueAt96Dpi)
+    {
+        int dpi = PixelsPerInch;
+        return dpi == 96
+            ? valueAt96Dpi
+            : Math.Max(1, (int)Math.Round(valueAt96Dpi * (dpi / 96.0), MidpointRounding.AwayFromZero));
+    }
+
     /// <summary>
     /// Win32 <c>GetSystemMetrics</c> values. Unknown indices return 0. The SDL-backed indices
     /// (screen, virtual screen, monitor count) delegate to <see cref="Provider"/> when set.
+    /// Pixel-dimension chrome defaults are scaled to <see cref="PixelsPerInch"/> so WPF's
+    /// <c>ConvertPixel</c> division reproduces exact logical DIP sizes at any DPI.
     /// </summary>
     public static int GetSystemMetric(int index)
     {
@@ -199,10 +220,10 @@ public static class HostTheme
             ? provider.GetSystemMetric(index)
             : index switch
             {
-                SystemMetricIndex.CxDoubleClick => 4,
-                SystemMetricIndex.CyDoubleClick => 4,
-                SystemMetricIndex.CxDrag => 4,
-                SystemMetricIndex.CyDrag => 4,
+                SystemMetricIndex.CxDoubleClick => ScaleMetric(4),
+                SystemMetricIndex.CyDoubleClick => ScaleMetric(4),
+                SystemMetricIndex.CxDrag => ScaleMetric(4),
+                SystemMetricIndex.CyDrag => ScaleMetric(4),
                 SystemMetricIndex.MousePresent => 1,
                 SystemMetricIndex.MouseButtons => 5,
                 SystemMetricIndex.MouseWheelPresent => 1,
@@ -213,40 +234,39 @@ public static class HostTheme
                 SystemMetricIndex.MonitorCount => 1,
                 SystemMetricIndex.SameDisplayFormat => 1,
                 // Classic (uxtheme-off) Win32 defaults for the metrics WPF reads for chrome
-                // (scrollbars, borders, frames, cursors, icons, menus, caption). Without
-                // these, e.g. VerticalScrollBarWidth resolves to 0 and templates that size
-                // from SystemParameters (the ComboBox button) collapse to 0-width.
-                SystemMetricIndex.CxVScroll => 17,
-                SystemMetricIndex.CyVScroll => 17,
-                SystemMetricIndex.CxHScroll => 17,
-                SystemMetricIndex.CyHScroll => 17,
-                SystemMetricIndex.CxVThumb => 17,
-                SystemMetricIndex.CyHThumb => 17,
-                SystemMetricIndex.CxBorder => 1,
-                SystemMetricIndex.CyBorder => 1,
-                SystemMetricIndex.CxEdge => 2,
-                SystemMetricIndex.CyEdge => 2,
-                SystemMetricIndex.CxFixedFrame => 3,
-                SystemMetricIndex.CyFixedFrame => 3,
-                SystemMetricIndex.CxFrame => 3,
-                SystemMetricIndex.CyFrame => 3,
-                SystemMetricIndex.CxMinTrack => 2,
-                SystemMetricIndex.CyMinTrack => 2,
-                SystemMetricIndex.CxMin => 2,
-                SystemMetricIndex.CyMin => 2,
-                SystemMetricIndex.CxIcon => 16,
-                SystemMetricIndex.CyIcon => 16,
-                SystemMetricIndex.CxCursor => 16,
-                SystemMetricIndex.CyCursor => 16,
-                SystemMetricIndex.CxSmIcon => 16,
-                SystemMetricIndex.CySmIcon => 16,
-                SystemMetricIndex.CxIconSpacing => 75,
-                SystemMetricIndex.CyIconSpacing => 75,
-                SystemMetricIndex.CyCaption => 19,
-                SystemMetricIndex.CxSize => 12,
-                SystemMetricIndex.CySize => 12,
-                SystemMetricIndex.CxMenuSize => 21,
-                SystemMetricIndex.CyMenuSize => 21,
+                // (scrollbars, borders, frames, cursors, icons, menus, caption).
+                SystemMetricIndex.CxVScroll => ScaleMetric(17),
+                SystemMetricIndex.CyVScroll => ScaleMetric(17),
+                SystemMetricIndex.CxHScroll => ScaleMetric(17),
+                SystemMetricIndex.CyHScroll => ScaleMetric(17),
+                SystemMetricIndex.CxVThumb => ScaleMetric(17),
+                SystemMetricIndex.CyHThumb => ScaleMetric(17),
+                SystemMetricIndex.CxBorder => ScaleMetric(1),
+                SystemMetricIndex.CyBorder => ScaleMetric(1),
+                SystemMetricIndex.CxEdge => ScaleMetric(2),
+                SystemMetricIndex.CyEdge => ScaleMetric(2),
+                SystemMetricIndex.CxFixedFrame => ScaleMetric(3),
+                SystemMetricIndex.CyFixedFrame => ScaleMetric(3),
+                SystemMetricIndex.CxFrame => ScaleMetric(3),
+                SystemMetricIndex.CyFrame => ScaleMetric(3),
+                SystemMetricIndex.CxMinTrack => ScaleMetric(2),
+                SystemMetricIndex.CyMinTrack => ScaleMetric(2),
+                SystemMetricIndex.CxMin => ScaleMetric(2),
+                SystemMetricIndex.CyMin => ScaleMetric(2),
+                SystemMetricIndex.CxIcon => ScaleMetric(16),
+                SystemMetricIndex.CyIcon => ScaleMetric(16),
+                SystemMetricIndex.CxCursor => ScaleMetric(16),
+                SystemMetricIndex.CyCursor => ScaleMetric(16),
+                SystemMetricIndex.CxSmIcon => ScaleMetric(16),
+                SystemMetricIndex.CySmIcon => ScaleMetric(16),
+                SystemMetricIndex.CxIconSpacing => ScaleMetric(75),
+                SystemMetricIndex.CyIconSpacing => ScaleMetric(75),
+                SystemMetricIndex.CyCaption => ScaleMetric(23),
+                SystemMetricIndex.CySmCaption => ScaleMetric(19),
+                SystemMetricIndex.CxSize => ScaleMetric(12),
+                SystemMetricIndex.CySize => ScaleMetric(12),
+                SystemMetricIndex.CxMenuSize => ScaleMetric(21),
+                SystemMetricIndex.CyMenuSize => ScaleMetric(21),
                 _ => 0
             };
     }
@@ -263,8 +283,8 @@ public static class HostTheme
     /// <summary>Win32 <c>GetDoubleClickTime</c> in milliseconds. Delegates to the provider when set.</summary>
     public static int DoubleClickTime => Provider?.DoubleClickTime ?? 500;
 
-    /// <summary>Win32 <c>SPI_GETHIGHCONTRAST</c>. Linux default is off.</summary>
-    public static bool IsHighContrast => false;
+    /// <summary>Win32 <c>SPI_GETHIGHCONTRAST</c>. Follows <see cref="IHostMetrics.IsHighContrast"/> when provided.</summary>
+    public static bool IsHighContrast => Provider?.IsHighContrast ?? false;
 
     /// <summary>True when the desktop theme is light (follows <see cref="IHostMetrics.IsDarkTheme"/> when provided).</summary>
     public static bool IsLightTheme => !(Provider?.IsDarkTheme ?? false);
@@ -320,17 +340,17 @@ public static class HostTheme
 
     private static NonClientMetrics CreateDefaultNonClient()
     {
-        var font = new SystemFontMetrics(DefaultFontFamily, -12, 400);
+        var font = new SystemFontMetrics(DefaultFontFamily, -ScaleMetric(12), 400);
         return new NonClientMetrics(
-            borderWidth: 1,
-            scrollWidth: 17,
-            scrollHeight: 17,
-            captionWidth: 36,
-            captionHeight: 23,
-            smallCaptionWidth: 22,
-            smallCaptionHeight: 22,
-            menuWidth: 17,
-            menuHeight: 20,
+            borderWidth: ScaleMetric(1),
+            scrollWidth: ScaleMetric(17),
+            scrollHeight: ScaleMetric(17),
+            captionWidth: ScaleMetric(36),
+            captionHeight: ScaleMetric(23),
+            smallCaptionWidth: ScaleMetric(22),
+            smallCaptionHeight: ScaleMetric(22),
+            menuWidth: ScaleMetric(17),
+            menuHeight: ScaleMetric(20),
             captionFont: font,
             smallCaptionFont: font,
             menuFont: font,

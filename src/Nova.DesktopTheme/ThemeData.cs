@@ -27,6 +27,8 @@ public sealed class ThemeData
 
     public bool? IsDark { get; set; }
 
+    public bool? IsHighContrast { get; set; }
+
     public void SetColor(int systemColorIndex, RgbColor color)
     {
         _colors[systemColorIndex] = color;

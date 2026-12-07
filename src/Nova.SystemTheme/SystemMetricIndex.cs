@@ -10,6 +10,7 @@ public static class SystemMetricIndex
     public const int CyScreen = 1;
     public const int CxVScroll = 2;
     public const int CyHScroll = 3;
+    public const int CyCaption = 4;
     public const int CxBorder = 5;
     public const int CyBorder = 6;
     public const int CxFixedFrame = 7;
@@ -42,7 +43,7 @@ public static class SystemMetricIndex
     public const int MouseWheelPresent = 75;
     public const int CxSmIcon = 49;
     public const int CySmIcon = 50;
-    public const int CyCaption = 51;
+    public const int CySmCaption = 51;
     public const int CxEdge = 45;
     public const int CyEdge = 46;
     public const int CxMenuSize = 54;

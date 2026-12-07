@@ -24,7 +24,9 @@ public sealed class DesktopThemeProvider(IHostMetrics inner, DesktopPalette pale
         Volatile.Write(ref _palette, replacement);
     }
 
-    public int PixelsPerInch => Palette.PixelsPerInch ?? inner.PixelsPerInch;
+    // Real display DPI (from SDL content scale) takes precedence over GTK xft text DPI so
+    // a 2x Wayland display is never downgraded to 96 DPI by gtk-xft-dpi.
+    public int PixelsPerInch => inner.PixelsPerInch > 0 ? inner.PixelsPerInch : (Palette.PixelsPerInch ?? 96);
 
     public int DoubleClickTime => inner.DoubleClickTime;
 
@@ -44,10 +46,12 @@ public sealed class DesktopThemeProvider(IHostMetrics inner, DesktopPalette pale
     }
 
     public NonClientMetrics? NonClient => Palette.Font is SystemFontMetrics font
-        ? DesktopPalette.ToNonClientMetrics(font)
+        ? DesktopPalette.ToNonClientMetrics(font, PixelsPerInch)
         : null;
 
     public bool? IsDarkTheme => Palette.IsDark ?? inner.IsDarkTheme;
+
+    public bool? IsHighContrast => Palette.IsHighContrast ?? inner.IsHighContrast;
 
     public int? AccentColorRef => Palette.AccentColorRef ?? inner.AccentColorRef;
 }

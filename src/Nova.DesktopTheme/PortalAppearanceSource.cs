@@ -29,23 +29,31 @@ public sealed class PortalAppearanceSource : IThemeSource
         var data = new ThemeData();
         object? schemeVal;
         object? accentVal;
+        object? contrastVal;
         if (_useBatchSession)
         {
             Dictionary<string, object?> batch = DbusConnection.TryReadAppearanceKeys(
                 "org.freedesktop.appearance",
-                ["color-scheme", "accent-color"]);
+                ["color-scheme", "accent-color", "contrast"]);
             _ = batch.TryGetValue("color-scheme", out schemeVal);
             _ = batch.TryGetValue("accent-color", out accentVal);
+            _ = batch.TryGetValue("contrast", out contrastVal);
         }
         else
         {
             schemeVal = Read("color-scheme");
             accentVal = Read("accent-color");
+            contrastVal = Read("contrast");
         }
 
         if (schemeVal is uint scheme)
         {
             data.IsDark = scheme == 1;
+        }
+
+        if (contrastVal is uint contrast)
+        {
+            data.IsHighContrast = contrast == 1;
         }
 
         if (accentVal is (double r, double g, double b))
