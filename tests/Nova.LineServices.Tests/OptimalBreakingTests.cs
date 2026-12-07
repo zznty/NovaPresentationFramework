@@ -146,8 +146,8 @@ public sealed class OptimalBreakingTests
     public void CreateBreaks_WholeParagraphFits_EndCandidateCarriesEndPara()
     {
         // A paragraph shorter than the column: the end break is a candidate, the
-        // DP prefers breaking at the first opportunity over the single-line
-        // solution, and the end candidate reports endrEndPara.
+        // DP fits the entire paragraph on one line (zero demerits for the short
+        // final line), and the end candidate reports endrEndPara.
         var source = new FakeTextSource(
             "aaaa bbbb",
             _ => 10,
@@ -165,17 +165,21 @@ public sealed class OptimalBreakingTests
                 LsBreaks breaks = default;
                 Assert.Equal(LsErr.None, LoExports.LoCreateBreaks(
                     ploc, 0, IntPtr.Zero, pploparabreak, IntPtr.Zero, ref breaks, out int bestFitIndex));
-
-                Assert.Equal(2, breaks.cBreaks);
-                Assert.Equal(5, breaks.plslinfoArray[0].cpLimToContinue);
-                Assert.Equal(9, breaks.plslinfoArray[1].cpLimToContinue);
-                Assert.Equal(LsEndRes.endrNormal, breaks.plslinfoArray[0].endr);
-                Assert.Equal(LsEndRes.endrEndPara, breaks.plslinfoArray[1].endr);
-                Assert.Equal(0, bestFitIndex);
-
-                for (int i = 0; i < breaks.cBreaks; i++)
+                try
                 {
-                    Assert.Equal(LsErr.None, LoExports.LoDisposeLine(breaks.pplolineArray[i], false));
+                    Assert.Equal(2, breaks.cBreaks);
+                    Assert.Equal(5, breaks.plslinfoArray[0].cpLimToContinue);
+                    Assert.Equal(9, breaks.plslinfoArray[1].cpLimToContinue);
+                    Assert.Equal(LsEndRes.endrNormal, breaks.plslinfoArray[0].endr);
+                    Assert.Equal(LsEndRes.endrEndPara, breaks.plslinfoArray[1].endr);
+                    Assert.Equal(1, bestFitIndex);
+                }
+                finally
+                {
+                    for (int i = 0; i < breaks.cBreaks; i++)
+                    {
+                        Assert.Equal(LsErr.None, LoExports.LoDisposeLine(breaks.pplolineArray[i], false));
+                    }
                 }
             }
 
@@ -211,6 +215,47 @@ public sealed class OptimalBreakingTests
             Assert.Equal(LsErr.InvalidParameter, LoExports.LoDisposeBreakRecord(record, false));
 
             Assert.Equal(LsErr.None, LoExports.LoDisposeLine(line, false));
+        }
+        finally
+        {
+            Assert.Equal(LsErr.None, LoExports.LoDestroyContext(ploc));
+        }
+    }
+
+    [Fact]
+    public void KnuthPlass_OptimalParagraph_PrefersBalancedInteriorBreakOverGreedy()
+    {
+        // Column = 115, justified (each char = 10, space stretch = 10, shrink = 5):
+        // Greedy line 1: "aa bb cc dd " (120, shrink 20 -> r=-0.25, b=2), line 2: "eeeeeeee " (90, stretch 10 -> r=2.5, b=10000 => ~1e8 demerits).
+        // Optimal line 1: "aa bb cc " (90, stretch 30 -> r=0.83, b=58), line 2: "dd eeeeeeee " (120, shrink 10 -> r=-0.5, b=12), line 3: "ffffff" (60, b=0) => ~5200 demerits!
+        var source = new FakeTextSource("aa bb cc dd eeeeeeee ffffff", _ => 10, Pap(justified: true), LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            IntPtr session = IntPtr.Zero;
+            bool justified = true;
+            Assert.Equal(LsErr.None, LoExports.LoCreateParaBreakingSession(ploc, 0, 115, IntPtr.Zero, ref session, ref justified));
+            unsafe
+            {
+                LsBreaks breaks = default;
+                Assert.Equal(LsErr.None, LoExports.LoCreateBreaks(
+                    ploc, 0, IntPtr.Zero, session, IntPtr.Zero, ref breaks, out int bestFitIndex));
+                try
+                {
+                    Assert.True(breaks.cBreaks >= 3);
+                    // Optimal picks the interior break ("aa bb cc ") rather than the greedy last candidate ("aa bb cc dd ").
+                    Assert.True(bestFitIndex < breaks.cBreaks - 1, $"expected interior break < {breaks.cBreaks - 1}, got {bestFitIndex}");
+                }
+                finally
+                {
+                    for (int i = 0; i < breaks.cBreaks; i++)
+                    {
+                        Assert.Equal(LsErr.None, LoExports.LoDisposeLine(breaks.pplolineArray[i], false));
+                    }
+                }
+            }
+
+            Assert.Equal(LsErr.None, LoExports.LoDisposeParaBreakingSession(session, false));
         }
         finally
         {

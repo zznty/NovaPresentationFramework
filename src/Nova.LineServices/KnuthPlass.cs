@@ -107,34 +107,56 @@ internal static class KnuthPlass
                         : double.NegativeInfinity);
 
                 // A break is feasible when the line can be set within the column
-                // (shrink covers the excess) or the end node forces it. The first
-                // line may not swallow the whole paragraph as an overfull end line:
-                // the caller re-runs the DP per line, so allowing it would let the
-                // degenerate single-line solution win on the forced-end penalty.
+                // (shrink covers the excess). Disallow overfull lines unless it's
+                // an unavoidable single-node emergency step (j == i + 1).
                 bool forced = end.Penalty == InfinityPenalty;
-                if (r < -1.0 && (!forced || i == 0))
+                if (r < -1.0 && j > i + 1)
                 {
                     continue;
                 }
 
-                int badness = r switch
+                int badness;
+                int fitness;
+                if (forced && naturalWidth <= targetWidth)
                 {
-                    <= -1.0 => BadnessCap,
-                    < 0 => Math.Min(BadnessCap, -(int)((100 * r * r * r) - 0.5)),
-                    <= 1.0 => Math.Min(BadnessCap, (int)((100 * r * r * r) + 0.5)),
-                    _ => BadnessCap
-                };
-
-                int fitness = r switch
+                    // Final line of a paragraph may be short without stretch penalty (TeX \parfillskip).
+                    badness = 0;
+                    fitness = 1;
+                }
+                else
                 {
-                    < -0.5 => 0,
-                    <= 0.5 => 1,
-                    <= 1.0 => 2,
-                    _ => 3
-                };
+                    badness = r switch
+                    {
+                        <= -1.0 => BadnessCap,
+                        < 0 => Math.Min(BadnessCap, -(int)((100 * r * r * r) - 0.5)),
+                        <= 1.0 => Math.Min(BadnessCap, (int)((100 * r * r * r) + 0.5)),
+                        _ => BadnessCap
+                    };
 
-                long demerits = badness + end.Penalty;
-                demerits *= demerits;
+                    fitness = r switch
+                    {
+                        < -0.5 => 0,
+                        <= 0.5 => 1,
+                        <= 1.0 => 2,
+                        _ => 3
+                    };
+                }
+
+                // TeX demerits (Knuth & Plass 1981):
+                //   p >= 0        : (l + b)^2 + p^2
+                //   -inf < p < 0  : (l + b)^2 - p^2
+                //   p <= -inf     : (l + b)^2
+                const long LinePenalty = 10;
+                long baseDemerits = LinePenalty + badness;
+                long demerits = baseDemerits * baseDemerits;
+                if (end.Penalty > 0)
+                {
+                    demerits += (long)end.Penalty * end.Penalty;
+                }
+                else if (end.Penalty > InfinityPenalty)
+                {
+                    demerits -= (long)end.Penalty * end.Penalty;
+                }
 
                 for (int ci = 0; ci < Classes; ci++)
                 {
@@ -173,16 +195,6 @@ internal static class KnuthPlass
         if (best[bestClass][last] == long.MaxValue)
         {
             return [];
-        }
-
-        for (int c = 0; c < Classes; c++)
-        {
-            for (int i = 0; i < nodeCount; i++)
-            {
-                if (best[c][i] != long.MaxValue)
-                {
-                }
-            }
         }
 
         var offsets = new List<int>();

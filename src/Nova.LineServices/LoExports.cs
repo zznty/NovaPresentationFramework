@@ -829,6 +829,8 @@ public static class LoExports
         session.PenaltyArray = (nint)penaltyArray;
         session.LineArray = (nint)lineArray;
 
+        int createdCount = 0;
+        bool succeeded = false;
         try
         {
             for (int i = 0; i < count; i++)
@@ -858,14 +860,25 @@ public static class LoExports
                 infoArray[i] = info;
                 penaltyArray[i] = IntPtr.Zero;
                 lineArray[i] = AllocHandle(candidate!);
+                createdCount++;
                 _ = Interlocked.Increment(ref context.LiveLines);
                 _ = widths;
             }
+
+            succeeded = true;
         }
-        catch
+        finally
         {
-            FreeBreakArrays(session);
-            throw;
+            if (!succeeded)
+            {
+                for (int k = 0; k < createdCount; k++)
+                {
+                    FreeHandle(lineArray[k]);
+                    _ = Interlocked.Decrement(ref context.LiveLines);
+                }
+
+                FreeBreakArrays(session);
+            }
         }
 
         lsbreaks.cBreaks = count;
@@ -1097,6 +1110,8 @@ public static class LoExports
         int lscp = cp;
         IntPtr lastRun = IntPtr.Zero;
         bool marginSet = false;
+        int durRightBreak = 0;
+        int durRightJustify = 0;
 
         while (!eol)
         {
@@ -1109,10 +1124,24 @@ public static class LoExports
 
             if (!marginSet)
             {
-                // Apply the left margin exactly once. Zero-cp control runs (bidi reverse
-                // markers) keep line.Runs empty, so a Runs.Count check would double-count.
+                // Apply left margin, plus right break/justify inset when optimal breaking
+                // specifies a narrower MaxLineWidth < FormatWidth (LineServicesCallbacks.cs).
                 widths.upStartMainText = lineProps.durLeft;
                 remaining -= lineProps.durLeft;
+                if (pap.lsbrj == LsBreakJust.lsbrjBreakOptimal)
+                {
+                    if (lineProps.durRightBreak > 0 && lineProps.durRightBreak < remaining)
+                    {
+                        durRightBreak = lineProps.durRightBreak;
+                        remaining -= durRightBreak;
+                    }
+
+                    if (lineProps.durRightJustify > 0 && lineProps.durRightJustify < durColumn - lineProps.durLeft)
+                    {
+                        durRightJustify = lineProps.durRightJustify;
+                    }
+                }
+
                 currentX = lineProps.durLeft;
                 marginSet = true;
             }
@@ -1293,7 +1322,7 @@ public static class LoExports
                 break;
             }
 
-            // Apply configured tab stops to any tab characters in the measured run.
+            // Apply configured tab stops (Left/Center/Right/Decimal/Char) to any tab characters in the measured run.
             if (context.HasTabConfig)
             {
                 int tabX = currentX;
@@ -1301,9 +1330,16 @@ public static class LoExports
                 for (int i = 0; i < chars; i++)
                 {
                     int idx = line.NumChars + i;
-                    int adv = line.Text[idx] == context.Info.wchTab
-                        ? context.NextTabAdvance(tabX)
-                        : line.Advances[idx];
+                    int adv;
+                    if (line.Text[idx] == context.Info.wchTab)
+                    {
+                        adv = context.ComputeTabAdvance(tabX, line.Text, line.Advances, idx + 1, line.NumChars + chars, context.Info.wchTab);
+                    }
+                    else
+                    {
+                        adv = line.Advances[idx];
+                    }
+
                     line.Advances[idx] = adv;
                     tabX += adv;
                     adjustedTotal += adv;
@@ -1316,6 +1352,7 @@ public static class LoExports
             int hardBreak = FindHardBreak(line, line.NumChars, chars, context);
             if (hardBreak >= 0)
             {
+                char separator = line.Text[line.NumChars + hardBreak];
                 int keep = hardBreak;
                 int width = 0;
                 for (int i = 0; i < keep; i++)
@@ -1329,7 +1366,6 @@ public static class LoExports
                     line.NumChars += keep;
                 }
 
-                char separator = line.Text[line.NumChars + hardBreak];
                 endr = separator == context.Info.wchEndPara1 || separator == context.Info.wchEndPara2
                     ? LsEndRes.endrEndPara
                     : LsEndRes.endrSoftCR;
@@ -1347,7 +1383,7 @@ public static class LoExports
                 line.AppendRun(cp, currRun, chars, totalWidth, isObject: false, chp.flags);
                 line.NumChars += chars;
 
-                if (TryBreakAtOpportunity(line, context, pap.grpf, line.NumChars, durColumn - widths.upStartMainText, out int keep))
+                if (TryBreakAtOpportunity(line, context, pap.grpf, line.NumChars, Math.Max(0, durColumn - widths.upStartMainText - durRightBreak), out int keep))
                 {
                     TrimRunsTo(line, keep);
                     line.NumChars = keep;
@@ -1401,14 +1437,75 @@ public static class LoExports
         {
             RunInfo last = line.Runs[^1];
             int trailing = widths.upStartTrailing;
+            int trailingChars = 0;
             int c = line.NumChars - 1;
             for (int i = last.Length - 1; i >= 0 && line.Text[c] == context.Info.wchSpace; i--)
             {
                 trailing -= line.Advances[c];
+                trailingChars++;
                 c--;
             }
 
             widths.upStartTrailing = trailing;
+
+            // Inter-word justification: expand internal spaces on non-final wrapped lines so
+            // content reaches durColumn - durRightJustify (WPF TextAlignment.Justify).
+            int justifyLimit = durColumn - durRightJustify;
+            if (!isMinMax
+                && pap.fJustify != 0
+                && endr == LsEndRes.endrNormal
+                && justifyLimit > widths.upStartTrailing)
+            {
+                int nonTrailingLen = line.NumChars - trailingChars;
+                int spaceCount = 0;
+                for (int i = 0; i < nonTrailingLen; i++)
+                {
+                    if (line.Text[i] == context.Info.wchSpace)
+                    {
+                        spaceCount++;
+                    }
+                }
+
+                if (spaceCount > 0)
+                {
+                    int slack = justifyLimit - widths.upStartTrailing;
+                    int perSpace = slack / spaceCount;
+                    int remainder = slack % spaceCount;
+                    int charIdx = 0;
+                    for (int r = 0; r < line.Runs.Count; r++)
+                    {
+                        RunInfo run = line.Runs[r];
+                        if (run.IsObject)
+                        {
+                            continue;
+                        }
+
+                        int added = 0;
+                        for (int j = 0; j < run.Length && charIdx < nonTrailingLen; j++, charIdx++)
+                        {
+                            if (line.Text[charIdx] == context.Info.wchSpace)
+                            {
+                                int extra = perSpace + (remainder > 0 ? 1 : 0);
+                                if (remainder > 0)
+                                {
+                                    remainder--;
+                                }
+
+                                line.Advances[charIdx] += extra;
+                                added += extra;
+                            }
+                        }
+
+                        if (added > 0)
+                        {
+                            line.Runs[r] = new RunInfo(run.StartCp, run.Run, run.Length, run.Width + added, run.IsObject, run.Flags);
+                        }
+                    }
+
+                    widths.upStartTrailing += slack;
+                    widths.upLimLine += slack;
+                }
+            }
         }
 
         if (isMinMax)
@@ -1843,6 +1940,7 @@ public static class LoExports
             int hardBreak = FindHardBreak(model, model.NumChars, chars, context);
             if (hardBreak >= 0)
             {
+                char separator = model.Text[model.NumChars + hardBreak];
                 int keep = hardBreak;
                 if (keep > 0)
                 {
@@ -1850,7 +1948,6 @@ public static class LoExports
                     model.NumChars += keep;
                 }
 
-                char separator = model.Text[model.NumChars + hardBreak];
                 hardBreakEndr = separator == context.Info.wchEndPara1 || separator == context.Info.wchEndPara2
                     ? LsEndRes.endrEndPara
                     : LsEndRes.endrSoftCR;
@@ -2025,14 +2122,47 @@ internal sealed unsafe class LoContext
 
     internal bool HasTabConfig => DurIncrementalTab > 0 || TabStops.Length > 0;
 
-    internal int NextTabAdvance(int currentX)
+    internal int ComputeTabAdvance(int currentX, char[] text, int[] advances, int afterTabStart, int runEnd, char tabChar)
     {
         for (int i = 0; i < TabStops.Length; i++)
         {
-            if (TabStops[i].ur > currentX)
+            LsTbd stop = TabStops[i];
+            if (stop.ur <= currentX)
             {
-                return TabStops[i].ur - currentX;
+                continue;
             }
+
+            if (stop.lskt == LsKTab.lsktLeft)
+            {
+                return stop.ur - currentX;
+            }
+
+            // Measure segment after the tab up to the next tab, hard break, or target alignment char.
+            int segWidth = 0;
+            char alignChar = stop.lskt == LsKTab.lsktDecimal ? '.' : stop.wchCharTab;
+            for (int k = afterTabStart; k < runEnd; k++)
+            {
+                char ch = text[k];
+                if (ch == tabChar || ch == Info.wchEndPara1 || ch == Info.wchEndPara2 || ch == Info.wchEndLineInPara)
+                {
+                    break;
+                }
+
+                if ((stop.lskt is LsKTab.lsktDecimal or LsKTab.lsktChar) && alignChar != '\0' && ch == alignChar)
+                {
+                    break;
+                }
+
+                segWidth += advances[k];
+            }
+
+            int target = stop.lskt switch
+            {
+                LsKTab.lsktCenter => stop.ur - (segWidth / 2),
+                LsKTab.lsktRight or LsKTab.lsktDecimal or LsKTab.lsktChar => stop.ur - segWidth,
+                _ => stop.ur
+            };
+            return Math.Max(0, target - currentX);
         }
 
         if (DurIncrementalTab > 0)

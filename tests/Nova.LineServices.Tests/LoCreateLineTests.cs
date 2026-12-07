@@ -357,4 +357,72 @@ public sealed class LoCreateLineTests
             _ = LoExports.LoDestroyContext(ploc);
         }
     }
+
+    [Fact]
+    public void CreateLine_HardSeparatorAfterText_ClassifiesEndParaCorrectly()
+    {
+        // "ab\u2029cd" with hardBreak == 2 (> 0): separator must be classified as endrEndPara, not read at index 4.
+        var source = new FakeTextSource("ab\u2029cd", _ => 10, BreakingPap(), LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc, 0, 0, 500, 0, IntPtr.Zero,
+                out LsLInfo info, out IntPtr ploline, out _, out LsLineWidths widths));
+            Assert.Equal(LsEndRes.endrEndPara, info.endr);
+            Assert.Equal(20, widths.upLimLine);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+    }
+
+    [Fact]
+    public void CreateLine_JustifiedLine_ExpandsInterWordSpacesToColumnWidth()
+    {
+        LsPap pap = BreakingPap();
+        pap.fJustify = 1;
+        // "aa bb cccccc": each char = 10; column = 80 -> wraps after "aa bb " (natural 50),
+        // justification expands the internal space by +30 so upStartTrailing == 80.
+        var source = new FakeTextSource("aa bb cccccc", _ => 10, pap, LineProps());
+        IntPtr ploc = CreateContext(source);
+        try
+        {
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc, 0, 0, 80, 0, IntPtr.Zero,
+                out LsLInfo info, out IntPtr ploline, out _, out LsLineWidths widths));
+            Assert.Equal(LsEndRes.endrNormal, info.endr);
+            Assert.Equal(80, widths.upStartTrailing);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+    }
+
+    [Fact]
+    public unsafe void CreateLine_RightAndCenterTabs_AlignFollowingTextToStop()
+    {
+        // "A\tBB": 'A'=10, 'B'=10. Right tab at 100 -> "BB" (width 20) ends at 100, so '\t' advances 70 -> total 100.
+        var rightSource = new FakeTextSource("A\tBB", _ => 10, BreakingPap(), LineProps());
+        IntPtr ploc = CreateContext(rightSource);
+        try
+        {
+            LsTbd stop = new() { lskt = LsKTab.lsktRight, ur = 100 };
+            Assert.Equal(LsErr.None, LoExports.LoSetTabs(ploc, 40, 1, &stop));
+
+            Assert.Equal(LsErr.None, LoExports.LoCreateLine(
+                ploc, 0, 0, 500, 0, IntPtr.Zero,
+                out _, out IntPtr ploline, out _, out LsLineWidths widths));
+            Assert.Equal(100, widths.upLimLine);
+            _ = LoExports.LoDisposeLine(ploline, false);
+        }
+        finally
+        {
+            _ = LoExports.LoDestroyContext(ploc);
+        }
+    }
 }
