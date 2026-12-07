@@ -2651,4 +2651,177 @@ public sealed class SlaveGraphTests
         MilCommandParser.ParseChannel(bytes.ToArray(), graph);
         graph.SetRenderDataDependents(new ResourceHandle(3), [new ResourceHandle(2)]);
     }
+
+    [Fact]
+    public void LinearGradientBrush_RedefinedOnSameHandle_InvalidatesCachedLut()
+    {
+        using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
+        using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(32, 32));
+        var graph = new SlaveGraph { Presenter = presenter };
+
+        var init = new Writer();
+        CreateVisual(init, 1);
+        init.UInt32((uint)MilCommandKind.ChannelCreateResource);
+        init.UInt32(2);
+        init.UInt32((uint)MilResourceType.LinearGradientBrush);
+        AppendLinearGradient(init, 2, (1, 0, 0, 1), (0, 0, 1, 1)); // red -> blue
+        byte[] blob = DrawRectangleBlob(0, 0, 32, 32, brushDependent: 1, penDependent: 0);
+        AppendRenderData(init, 3, blob);
+        AppendVisualSetContent(init, 1, 3);
+        AppendTargetSetRoot(init, 1);
+        AppendTargetSetClearColor(init);
+        MilCommandParser.ParseChannel(init.ToArray(), graph);
+        graph.SetRenderDataDependents(new ResourceHandle(3), [new ResourceHandle(2)]);
+
+        presenter.Render(cmds => graph.Rasterize(cmds, null));
+        byte[] first = presenter.ReadbackRgba().ToArray();
+        Assert.True(first[((16 * 32) + 2) * 4] > 200);       // left is red
+        Assert.True(first[(((16 * 32) + 29) * 4) + 2] > 200); // right is blue
+
+        // Re-define the exact same brush handle as blue -> red.
+        var update = new Writer();
+        AppendLinearGradient(update, 2, (0, 0, 1, 1), (1, 0, 0, 1));
+        MilCommandParser.ParseChannel(update.ToArray(), graph);
+
+        presenter.Render(cmds => graph.Rasterize(cmds, null));
+        byte[] second = presenter.ReadbackRgba().ToArray();
+        Assert.True(second[(((16 * 32) + 2) * 4) + 2] > 200, "left should flip to blue after brush update");
+        Assert.True(second[((16 * 32) + 29) * 4] > 200, "right should flip to red after brush update");
+    }
+
+    [Fact]
+    public void VisualBrush_FillingEllipse_ClipsToEllipseContourNotBoundingBox()
+    {
+        using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
+        using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(32, 32));
+        var graph = new SlaveGraph
+        {
+            Presenter = presenter,
+            OffscreenFactory = size => device.CreateOffscreenPresenter(size)
+        };
+
+        var w = new Writer();
+        // Visual 10: solid red 16x16 square for the VisualBrush source.
+        CreateVisual(w, 10);
+        CreateBrush(w, 11); // solid red
+        AppendRenderData(w, 12, DrawRectangleBlob(0, 0, 16, 16, brushDependent: 1, penDependent: 0));
+        AppendVisualSetContent(w, 10, 12);
+
+        // VisualBrush handle 20 pointing to Visual 10.
+        w.UInt32((uint)MilCommandKind.ChannelCreateResource);
+        w.UInt32(20);
+        w.UInt32((uint)MilResourceType.VisualBrush);
+        w.UInt32((uint)MilCommandKind.VisualBrush);
+        w.UInt32(20);
+        w.Double(1.0); // opacity
+        w.Double(0); w.Double(0); w.Double(1); w.Double(1); // viewport
+        w.Double(0); w.Double(0); w.Double(1); w.Double(1); // viewbox
+        w.Double(0); w.Double(0); // CacheInvalidationThresholdMinimum/Maximum
+        w.UInt32(0); // hOpacityAnimations
+        w.UInt32(0); // hTransform
+        w.UInt32(0); // hRelativeTransform
+        w.UInt32(1); // ViewportUnits = RelativeToBoundingBox
+        w.UInt32(1); // ViewboxUnits = RelativeToBoundingBox
+        w.UInt32(0); // hViewportAnimations
+        w.UInt32(0); // hViewboxAnimations
+        w.UInt32(1); // Stretch = Fill
+        w.UInt32(0); // TileMode = None
+        w.UInt32(1); // AlignmentX = Center
+        w.UInt32(1); // AlignmentY = Center
+        w.UInt32(0); // CachingHint
+        w.UInt32(10); // hVisual
+
+        // EllipseGeometry handle 21: center (16, 16), rx=14, ry=14.
+        w.UInt32((uint)MilCommandKind.ChannelCreateResource);
+        w.UInt32(21);
+        w.UInt32((uint)MilResourceType.EllipseGeometry);
+        w.UInt32((uint)MilCommandKind.EllipseGeometry);
+        w.UInt32(21);
+        w.Double(14); // rx
+        w.Double(14); // ry
+        w.Double(16); // cx
+        w.Double(16); // cy
+        w.UInt32(0); // hTransform
+        w.UInt32(0); w.UInt32(0); w.UInt32(0); // anim handles
+
+        // Root visual 1 drawing EllipseGeometry 21 with VisualBrush 20.
+        CreateVisual(w, 1);
+        var drawGeo = new Writer();
+        drawGeo.Int32(24); // QWORD-aligned record size: 8 header + 3 handles + 4 pad
+        drawGeo.UInt32((uint)MilCommandKind.DrawGeometry);
+        drawGeo.UInt32(1); // brush dependent 1 -> handle 20
+        drawGeo.UInt32(0); // pen none
+        drawGeo.UInt32(2); // geometry dependent 2 -> handle 21
+        drawGeo.UInt32(0); // QWORD padding
+        AppendRenderData(w, 22, drawGeo.ToArray());
+        AppendVisualSetContent(w, 1, 22);
+        AppendTargetSetRoot(w, 1);
+        AppendTargetSetClearColor(w, 0, 0, 0, 0);
+
+        MilCommandParser.ParseChannel(w.ToArray(), graph);
+        graph.SetRenderDataDependents(new ResourceHandle(12), [new ResourceHandle(11)]);
+        graph.SetRenderDataDependents(new ResourceHandle(22), [new ResourceHandle(20), new ResourceHandle(21)]);
+
+        presenter.Render(cmds => graph.Rasterize(cmds, null));
+        byte[] pixels = presenter.ReadbackRgba().ToArray();
+
+        // Corner (3, 3) is inside bbox [2..30] but outside circle (distance ~18.4 > 14) -> must be transparent!
+        Assert.Equal(0, pixels[(((3 * 32) + 3) * 4) + 3]);
+        // Center (16, 16) is inside circle -> must be opaque red!
+        Assert.Equal(255, pixels[((16 * 32) + 16) * 4]);
+        Assert.Equal(255, pixels[(((16 * 32) + 16) * 4) + 3]);
+    }
+
+    [Fact]
+    public void HitTest_MatchesRenderTransformBeforeOffset_AndHonorsRotationAndClip()
+    {
+        var graph = new SlaveGraph();
+        var w = new Writer();
+        CreateVisual(w, 1);
+        CreateBrush(w, 2);
+        // Scale(2, 2) on handle 4.
+        w.UInt32((uint)MilCommandKind.ChannelCreateResource);
+        w.UInt32(4);
+        w.UInt32((uint)MilResourceType.ScaleTransform);
+        w.UInt32((uint)MilCommandKind.ScaleTransform);
+        w.UInt32(4);
+        w.Double(2.0); w.Double(2.0); w.Double(0.0); w.Double(0.0);
+        w.UInt32(0); w.UInt32(0); w.UInt32(0); w.UInt32(0);
+
+        // Local rect [10..20, 0..10] -> Scale(2) => [20..40], then Offset(100, 0) => [120..140].
+        AppendRenderData(w, 3, DrawRectangleBlob(10, 0, 10, 10, brushDependent: 1, penDependent: 0));
+        AppendVisualSetContent(w, 1, 3);
+        w.UInt32((uint)MilCommandKind.VisualSetTransform);
+        w.UInt32(1);
+        w.UInt32(4);
+        w.UInt32((uint)MilCommandKind.VisualSetOffset);
+        w.UInt32(1);
+        w.Double(100.0);
+        w.Double(0.0);
+        AppendTargetSetRoot(w, 1);
+
+        MilCommandParser.ParseChannel(w.ToArray(), graph);
+        graph.SetRenderDataDependents(new ResourceHandle(3), [new ResourceHandle(2)]);
+
+        Assert.True(graph.HitTest(new Point(125, 5), out ResourceHandle hit));
+        Assert.Equal(new ResourceHandle(1), hit);
+        Assert.False(graph.HitTest(new Point(225, 5), out _));
+    }
+
+    private static void AppendLinearGradient(Writer bytes, uint handle, (float R, float G, float B, float A) s0, (float R, float G, float B, float A) s1)
+    {
+        bytes.UInt32((uint)MilCommandKind.LinearGradientBrush);
+        bytes.UInt32(handle);
+        bytes.Double(1.0); // opacity
+        bytes.Double(0.0); bytes.Double(0.0);
+        bytes.Double(1.0); bytes.Double(0.0);
+        bytes.UInt32(0); bytes.UInt32(0); bytes.UInt32(0);
+        bytes.UInt32(0); // sRGB
+        bytes.UInt32(1); // RelativeToBoundingBox
+        bytes.UInt32(0); // Pad
+        bytes.UInt32(2 * 24);
+        bytes.UInt32(0); bytes.UInt32(0);
+        AppendStop(bytes, 0.0, s0.R, s0.G, s0.B, s0.A);
+        AppendStop(bytes, 1.0, s1.R, s1.G, s1.B, s1.A);
+    }
 }

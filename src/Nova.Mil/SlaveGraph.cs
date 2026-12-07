@@ -145,6 +145,16 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// </summary>
     public void Rasterize(IRasterCommandList commands, GlyphAtlas? atlas, uint targetHandle, IVulkanPresenter? presenter)
     {
+        Rasterize(commands, atlas, targetHandle, presenter, OffscreenFactory);
+    }
+
+    public void Rasterize(
+        IRasterCommandList commands,
+        GlyphAtlas? atlas,
+        uint targetHandle,
+        IVulkanPresenter? presenter,
+        Func<PixelSize, IVulkanPresenter>? offscreenFactory)
+    {
         ArgumentNullException.ThrowIfNull(commands);
         ResourceHandle root = ResolveRoot(targetHandle);
         commands.Clear(ResolveClearColor(targetHandle));
@@ -154,10 +164,13 @@ public sealed class SlaveGraph : MilCommandVisitor
         }
 
         IVulkanPresenter? previousPresenter = Presenter;
+        Func<PixelSize, IVulkanPresenter>? previousOffscreenFactory = OffscreenFactory;
         Presenter = presenter ?? previousPresenter;
+        OffscreenFactory = offscreenFactory ?? previousOffscreenFactory;
         _activeTarget = targetHandle;
         _commands = commands;
         _atlas = atlas;
+        _currentTransformHasRotationOrSkew = false;
         try
         {
 
@@ -166,8 +179,10 @@ public sealed class SlaveGraph : MilCommandVisitor
         finally
         {
             Presenter = previousPresenter;
+            OffscreenFactory = previousOffscreenFactory;
             _commands = null;
             _atlas = null;
+            _currentTransformHasRotationOrSkew = false;
             while (_popStack.Count > 0)
             {
                 _ = _popStack.Pop();
@@ -398,6 +413,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.Transform = transform;
         slot.RelativeTransform = relativeTransform;
         slot.Version++;
+        RemovePresenterCacheEntries(_gradientLuts, handle.Value);
     }
 
     public override void VisitRadialGradientBrush(
@@ -426,6 +442,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.Transform = transform;
         slot.RelativeTransform = relativeTransform;
         slot.Version++;
+        RemovePresenterCacheEntries(_gradientLuts, handle.Value);
     }
 
     public override void VisitVisualBrush(
@@ -469,6 +486,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         slot.Transform = transform;
         slot.RelativeTransform = relativeTransform;
         slot.Version++;
+        RemovePresenterCacheEntries(_visualTextures, handle.Value);
     }
 
     public override void VisitDropShadowEffect(
@@ -1172,6 +1190,24 @@ public sealed class SlaveGraph : MilCommandVisitor
 
         if (_measuring)
         {
+            if (_atlas is not null)
+            {
+                if (!_fonts.TryGetValue(run.Font.Value, out Typeface? measureFace))
+                {
+                    measureFace = ResolveTypefaceFromNativeHandle(run.Font);
+                }
+
+                if (measureFace is not null)
+                {
+                    Rect exact = ComputeGlyphRunBounds(_atlas, measureFace, run);
+                    if (!exact.IsEmpty)
+                    {
+                        UnionMeasure(exact);
+                        return;
+                    }
+                }
+            }
+
             double width = 0;
             for (int i = 0; i < run.Advances.Length; i++)
             {
@@ -1557,6 +1593,8 @@ public sealed class SlaveGraph : MilCommandVisitor
         }
     }
 
+    private bool _currentTransformHasRotationOrSkew;
+
     private void WalkVisual(ResourceHandle handle)
     {
         if (!_resources.TryGetValue(handle.Value, out Slot? visual) || visual.Kind != SlotKind.Visual)
@@ -1565,17 +1603,23 @@ public sealed class SlaveGraph : MilCommandVisitor
         }
 
         IRasterCommandList commands = _commands!;
-        commands.PushTransform(ResolveTransform(visual.Transform));
+        Matrix3x2 visualTransform = ResolveTransform(visual.Transform);
+        bool prevRotated = _currentTransformHasRotationOrSkew;
+        bool rotated = prevRotated || Math.Abs(visualTransform.M12) > 1e-9 || Math.Abs(visualTransform.M21) > 1e-9;
+        _currentTransformHasRotationOrSkew = rotated;
+        commands.PushTransform(visualTransform);
         commands.PushTransform(Matrix3x2.Translate(visual.Offset.X, visual.Offset.Y));
         commands.PushOpacity(visual.Alpha);
         Rect? clip = ResolveClipRect(visual.Clip);
-        bool hasNonRectClip = !visual.Clip.IsNull && clip is null;
-        if (clip is { } clipRect)
+        // Hardware scissor clipping is strictly axis-aligned; if the visual is rotated or skewed,
+        // route even a rectangular clip through the exact geometry-clip offscreen mask path.
+        bool useOffscreenClip = !visual.Clip.IsNull && (clip is null || rotated);
+        if (clip is { } clipRect && !useOffscreenClip)
         {
             commands.PushClip(clipRect);
         }
 
-        if (hasNonRectClip)
+        if (useOffscreenClip)
         {
             DrawGeometryClippedLocalContent(handle, visual);
         }
@@ -1584,7 +1628,7 @@ public sealed class SlaveGraph : MilCommandVisitor
             DrawVisualLocalContent(handle, visual);
         }
 
-        if (clip is not null)
+        if (clip is not null && !useOffscreenClip)
         {
             commands.PopClip();
         }
@@ -1592,6 +1636,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         commands.PopOpacity();
         commands.PopTransform();
         commands.PopTransform();
+        _currentTransformHasRotationOrSkew = prevRotated;
     }
 
     /// <summary>
@@ -1998,8 +2043,8 @@ public sealed class SlaveGraph : MilCommandVisitor
             case GradientSpreadMethod.Repeat:
                 return t - Math.Floor(t);
             case GradientSpreadMethod.Reflect:
-                double f = t - Math.Floor(t);
-                return f < 0.5 ? f * 2.0 : (1.0 - f) * 2.0;
+                double f = (t * 0.5) - Math.Floor(t * 0.5);
+                return 1.0 - Math.Abs((f * 2.0) - 1.0);
             default:
                 return Math.Clamp(t, 0.0, 1.0);
         }
@@ -2851,18 +2896,6 @@ public sealed class SlaveGraph : MilCommandVisitor
         }
 
         Rect unionBounds = new(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY));
-        if (filled.Count == 1 && fill.Kind is BrushKind.Visual or BrushKind.Image)
-        {
-            FillContour(commands, filled[0].ReadOnlySpan, unionBounds, fill);
-            return;
-        }
-
-        if (fill.Kind == BrushKind.Visual)
-        {
-            DrawVisualBrushFill(commands, unionBounds, fill);
-            return;
-        }
-
         ReadOnlySpan<Contour> filledSpan = CollectionsMarshal.AsSpan(filled);
         int required = Tessellator.FillPathRequired(filledSpan, fillRule);
         if (required <= 0)
@@ -2888,7 +2921,11 @@ public sealed class SlaveGraph : MilCommandVisitor
         }
         else if (fill.Kind == BrushKind.Image)
         {
-            DrawImageBrushFill(commands, unionBounds, fill, filled[0].ReadOnlySpan);
+            DrawImageBrushFill(commands, unionBounds, fill, verts);
+        }
+        else if (fill.Kind == BrushKind.Visual)
+        {
+            DrawVisualBrushFill(commands, unionBounds, fill, verts);
         }
     }
 
@@ -3325,10 +3362,16 @@ public sealed class SlaveGraph : MilCommandVisitor
             return false;
         }
 
+        // Match WalkVisual order: PushTransform(Transform) then PushTransform(Translate(Offset)).
         var local = Matrix3x2.Multiply(
-            Matrix3x2.Translate(visual.Offset.X, visual.Offset.Y),
-            ResolveTransform(visual.Transform));
+            ResolveTransform(visual.Transform),
+            Matrix3x2.Translate(visual.Offset.X, visual.Offset.Y));
         var accumulated = Matrix3x2.Multiply(parentTransform, local);
+        if (ResolveClipRect(visual.Clip) is { } clipRect && !TransformContains(accumulated, clipRect, point))
+        {
+            return false;
+        }
+
         for (int i = visual.Children.Count - 1; i >= 0; i--)
         {
             if (HitTestVisual(visual.Children[i], point, accumulated, out hit))
@@ -3737,15 +3780,31 @@ public sealed class SlaveGraph : MilCommandVisitor
             return;
         }
 
-        if (brush.Kind == BrushKind.Visual)
+        if (brush.Kind is BrushKind.Visual or BrushKind.Image)
         {
-            DrawVisualBrushFill(commands, bounds, brush);
-            return;
-        }
+            int triReq = Tessellator.FillRequired(contour, FillRule.EvenOdd);
+            if (triReq <= 0)
+            {
+                return;
+            }
 
-        if (brush.Kind == BrushKind.Image)
-        {
-            DrawImageBrushFill(commands, bounds, brush, contour);
+            Point[] triBuf = new Point[triReq];
+            int triWritten = Tessellator.Fill(contour, FillRule.EvenOdd, triBuf);
+            if (triWritten <= 0)
+            {
+                return;
+            }
+
+            ReadOnlySpan<Point> triSpan = triBuf.AsSpan(0, triWritten);
+            if (brush.Kind == BrushKind.Visual)
+            {
+                DrawVisualBrushFill(commands, bounds, brush, triSpan);
+            }
+            else
+            {
+                DrawImageBrushFill(commands, bounds, brush, triSpan);
+            }
+
             return;
         }
 
@@ -4065,7 +4124,7 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// tile-brush semantics as <see cref="DrawVisualBrushFill"/>, but sourced from a bitmap
     /// instead of a rendered visual.
     /// </summary>
-    private void DrawImageBrushFill(IRasterCommandList commands, Rect target, BrushPaint brush, ReadOnlySpan<Point> contour = default)
+    private void DrawImageBrushFill(IRasterCommandList commands, Rect target, BrushPaint brush, ReadOnlySpan<Point> triangles = default)
     {
         if (Presenter is null ||
             !_resources.TryGetValue(brush.Handle.Value, out Slot? slot) ||
@@ -4116,9 +4175,9 @@ public sealed class SlaveGraph : MilCommandVisitor
             {
                 if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
                 {
-                    if (contour.Length >= 3)
+                    if (triangles.Length >= 3)
                     {
-                        DrawImageBrushContoured(commands, contour, texture, p0, uv0, p1, uv1, p3, uv3, tint);
+                        DrawTexturedTrianglesMapped(commands, triangles, texture, p0, uv0, p1, uv1, p3, uv3, tint);
                         return;
                     }
 
@@ -4128,7 +4187,7 @@ public sealed class SlaveGraph : MilCommandVisitor
                 return;
             }
 
-            // Tiled: emit one quad per tile covering the target, alternating flips per row/column.
+            // Tiled: anchor tiles around baseTile so relative/absolute viewports start at baseTile.Left/Top.
             double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
             double tileH = baseTile.Height > 0 ? baseTile.Height : target.Height;
             if (tileW <= 0 || tileH <= 0)
@@ -4136,15 +4195,15 @@ public sealed class SlaveGraph : MilCommandVisitor
                 return;
             }
 
-            int firstCol = (int)Math.Floor(target.Left / tileW);
-            int firstRow = (int)Math.Floor(target.Top / tileH);
-            int lastCol = (int)Math.Ceiling(target.Right / tileW) - 1;
-            int lastRow = (int)Math.Ceiling(target.Bottom / tileH) - 1;
+            int firstCol = (int)Math.Floor((target.Left - baseTile.Left) / tileW);
+            int firstRow = (int)Math.Floor((target.Top - baseTile.Top) / tileH);
+            int lastCol = (int)Math.Ceiling((target.Right - baseTile.Left) / tileW) - 1;
+            int lastRow = (int)Math.Ceiling((target.Bottom - baseTile.Top) / tileH) - 1;
             for (int row = firstRow; row <= lastRow; row++)
             {
                 for (int col = firstCol; col <= lastCol; col++)
                 {
-                    var tile = new Rect(col * tileW, row * tileH, tileW, tileH);
+                    var tile = new Rect(baseTile.Left + (col * tileW), baseTile.Top + (row * tileH), tileW, tileH);
                     Rect clipped = Intersect(target, tile);
                     if (clipped.IsEmpty)
                     {
@@ -4195,9 +4254,9 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// <paramref name="uv3"/> define it), so each triangle vertex samples exactly where the
     /// equivalent quad would: the contour clips the brush without moving its pixels.
     /// </summary>
-    private static void DrawImageBrushContoured(
+    private static void DrawTexturedTrianglesMapped(
         IRasterCommandList commands,
-        ReadOnlySpan<Point> contour,
+        ReadOnlySpan<Point> triangles,
         TextureHandle texture,
         Point p0,
         Point uv0,
@@ -4207,15 +4266,7 @@ public sealed class SlaveGraph : MilCommandVisitor
         Point uv3,
         ColorRgba tint)
     {
-        int required = Tessellator.FillRequired(contour, FillRule.EvenOdd);
-        if (required <= 0)
-        {
-            return;
-        }
-
-        Point[] triangles = new Point[required];
-        int written = Tessellator.Fill(contour, FillRule.EvenOdd, triangles);
-        if (written <= 0)
+        if (triangles.Length < 3)
         {
             return;
         }
@@ -4229,15 +4280,15 @@ public sealed class SlaveGraph : MilCommandVisitor
 
         double duDx = (uv1.X - uv0.X) / destWidth;
         double dvDy = (uv3.Y - uv0.Y) / destHeight;
-        Point[] uvs = new Point[written];
-        for (int i = 0; i < written; i++)
+        Point[] uvs = new Point[triangles.Length];
+        for (int i = 0; i < triangles.Length; i++)
         {
             uvs[i] = new Point(
                 uv0.X + ((triangles[i].X - p0.X) * duDx),
                 uv0.Y + ((triangles[i].Y - p0.Y) * dvDy));
         }
 
-        commands.DrawTexturedTriangles(triangles.AsSpan(0, written), uvs, texture, tint);
+        commands.DrawTexturedTriangles(triangles, uvs, texture, tint);
     }
 
     /// <summary>
@@ -4298,7 +4349,7 @@ public sealed class SlaveGraph : MilCommandVisitor
     /// then mapped onto the target rectangle honoring Stretch (Fill/None/Uniform) and
     /// TileMode (repeating base tiles with optional flips).
     /// </summary>
-    private void DrawVisualBrushFill(IRasterCommandList commands, Rect target, BrushPaint brush)
+    private void DrawVisualBrushFill(IRasterCommandList commands, Rect target, BrushPaint brush, ReadOnlySpan<Point> triangles = default)
     {
         if (Presenter is null || OffscreenFactory is null ||
             !_resources.TryGetValue(brush.Handle.Value, out Slot? slot) ||
@@ -4335,29 +4386,35 @@ public sealed class SlaveGraph : MilCommandVisitor
             {
                 if (TryComputeTileQuad(baseTile, source, target, contentSize, slot.Stretch, out Point p0, out Point p1, out Point p2, out Point p3, out Point uv0, out Point uv1, out Point uv2, out Point uv3))
                 {
+                    if (triangles.Length >= 3)
+                    {
+                        DrawTexturedTrianglesMapped(commands, triangles, texture, p0, uv0, p1, uv1, p3, uv3, tint);
+                        return;
+                    }
+
                     commands.DrawTexturedQuad(p0, p1, p2, p3, texture, uv0, uv1, uv2, uv3, tint);
                 }
 
                 return;
             }
 
-        // Tiled: emit one quad per tile covering the target, alternating flips per row/column.
-        double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
-        double tileH = baseTile.Height > 0 ? baseTile.Height : target.Height;
-        if (tileW <= 0 || tileH <= 0)
-        {
-            return;
-        }
-
-        int firstCol = (int)Math.Floor(target.Left / tileW);
-        int firstRow = (int)Math.Floor(target.Top / tileH);
-        int lastCol = (int)Math.Ceiling(target.Right / tileW) - 1;
-        int lastRow = (int)Math.Ceiling(target.Bottom / tileH) - 1;
-        for (int row = firstRow; row <= lastRow; row++)
-        {
-            for (int col = firstCol; col <= lastCol; col++)
+            // Tiled: anchor tiles around baseTile so relative/absolute viewports start at baseTile.Left/Top.
+            double tileW = baseTile.Width > 0 ? baseTile.Width : target.Width;
+            double tileH = baseTile.Height > 0 ? baseTile.Height : target.Height;
+            if (tileW <= 0 || tileH <= 0)
             {
-                var tile = new Rect(col * tileW, row * tileH, tileW, tileH);
+                return;
+            }
+
+            int firstCol = (int)Math.Floor((target.Left - baseTile.Left) / tileW);
+            int firstRow = (int)Math.Floor((target.Top - baseTile.Top) / tileH);
+            int lastCol = (int)Math.Ceiling((target.Right - baseTile.Left) / tileW) - 1;
+            int lastRow = (int)Math.Ceiling((target.Bottom - baseTile.Top) / tileH) - 1;
+            for (int row = firstRow; row <= lastRow; row++)
+            {
+                for (int col = firstCol; col <= lastCol; col++)
+                {
+                    var tile = new Rect(baseTile.Left + (col * tileW), baseTile.Top + (row * tileH), tileW, tileH);
                 Rect clipped = Intersect(target, tile);
                 if (clipped.IsEmpty)
                 {
@@ -4490,11 +4547,11 @@ public sealed class SlaveGraph : MilCommandVisitor
     private static Rect ResolveViewport(Slot slot, Rect target)
     {
         return slot.Viewport.IsEmpty
-            ? new Rect(0, 0, target.Width, target.Height)
+            ? target
             : slot.ViewportUnits == BrushMappingMode.RelativeToBoundingBox
                 ? new Rect(
-                    slot.Viewport.X * target.Width,
-                    slot.Viewport.Y * target.Height,
+                    target.X + (slot.Viewport.X * target.Width),
+                    target.Y + (slot.Viewport.Y * target.Height),
                     slot.Viewport.Width * target.Width,
                     slot.Viewport.Height * target.Height)
                 : slot.Viewport;
@@ -4827,15 +4884,17 @@ public sealed class SlaveGraph : MilCommandVisitor
 
     private static bool TransformContains(Matrix3x2 transform, Rect bounds, Point point)
     {
-        Point p0 = transform.Transform(new Point(bounds.Left, bounds.Top));
-        Point p1 = transform.Transform(new Point(bounds.Right, bounds.Top));
-        Point p2 = transform.Transform(new Point(bounds.Right, bounds.Bottom));
-        Point p3 = transform.Transform(new Point(bounds.Left, bounds.Bottom));
-        double minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
-        double maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
-        double minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
-        double maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
-        return point.X >= minX && point.X < maxX && point.Y >= minY && point.Y < maxY;
+        double det = (transform.M11 * transform.M22) - (transform.M12 * transform.M21);
+        if (Math.Abs(det) < 1e-12)
+        {
+            return false;
+        }
+
+        double dx = point.X - transform.OffsetX;
+        double dy = point.Y - transform.OffsetY;
+        double localX = ((dx * transform.M22) - (dy * transform.M21)) / det;
+        double localY = ((transform.M11 * dy) - (transform.M12 * dx)) / det;
+        return localX >= bounds.Left && localX < bounds.Right && localY >= bounds.Top && localY < bounds.Bottom;
     }
 
     private static Rect Union(Rect a, Rect b)

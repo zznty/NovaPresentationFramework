@@ -266,7 +266,7 @@ public sealed class CompositionFrame : IDisposable
     public void Present()
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        Presenter.Render(commands => Graph.Rasterize(commands, Atlas, TargetHandle, Presenter));
+        Presenter.Render(commands => Graph.Rasterize(commands, Atlas, TargetHandle, Presenter, Device.CreateOffscreenPresenter));
     }
 
     public void Dispose()
