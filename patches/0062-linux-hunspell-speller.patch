@@ -36,10 +36,10 @@ index 03a6158..f9f93c7 100644
              bool winRTSupport = false;
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs
 new file mode 100644
-index 0000000..695cac0
+index 0000000..9242c46
 --- /dev/null
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,263 @@
 +// Licensed to the .NET Foundation under one or more agreements.
 +// The .NET Foundation licenses this file to you under the MIT license.
 +
@@ -91,7 +91,16 @@ index 0000000..695cac0
 +
 +        internal override void SetLocale(CultureInfo culture)
 +        {
-+            _culture = culture ?? CultureInfo.CurrentCulture;
++            CultureInfo next = culture ?? CultureInfo.CurrentCulture;
++            string prevKey = _culture?.Name ?? string.Empty;
++            string nextKey = next.Name;
++            _culture = next;
++            if (!string.Equals(prevKey, nextKey, StringComparison.OrdinalIgnoreCase)
++                && _checkers.Remove(prevKey, out HunspellSpellChecker previous))
++            {
++                previous?.Dispose();
++            }
++
 +            _ = GetOrLoadChecker(_culture);
 +        }
 +
@@ -201,7 +210,10 @@ index 0000000..695cac0
 +                {
 +                    string word = source.Substring(start, i - start);
 +                    bool isClean = !checkSpelling || IsWordCorrect(checker, word);
-+                    segments.Add(new HunspellSegment(source, start, i - start, word, isClean, includeSuggestions ? checker : null));
++                    IReadOnlyList<string> suggestions = !isClean && includeSuggestions && checker != null
++                        ? checker.Suggest(word)
++                        : Array.Empty<string>();
++                    segments.Add(new HunspellSegment(source, start, i - start, word, isClean, suggestions));
 +                }
 +            }
 +
@@ -270,30 +282,14 @@ index 0000000..695cac0
 +            int length,
 +            string text,
 +            bool isClean,
-+            HunspellSpellChecker suggestionChecker) : ISpellerSegment
++            IReadOnlyList<string> suggestions) : ISpellerSegment
 +        {
-+            private IReadOnlyList<string> _suggestions;
-+
 +            public string SourceString { get; } = source;
 +            public IReadOnlyList<ISpellerSegment> SubSegments { get; } = Array.Empty<ISpellerSegment>();
 +            public ITextRange TextRange { get; } = new Range(start, length);
 +            public string Text { get; } = text;
 +            public bool IsClean { get; } = isClean;
-+
-+            public IReadOnlyList<string> Suggestions
-+            {
-+                get
-+                {
-+                    if (_suggestions == null)
-+                    {
-+                        _suggestions = !IsClean && suggestionChecker != null
-+                            ? suggestionChecker.Suggest(Text)
-+                            : Array.Empty<string>();
-+                    }
-+
-+                    return _suggestions;
-+                }
-+            }
++            public IReadOnlyList<string> Suggestions { get; } = suggestions;
 +
 +            public void EnumSubSegments(EnumTextSegmentsCallback segmentCallback, object data)
 +            {

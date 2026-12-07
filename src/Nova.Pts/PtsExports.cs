@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using JetBrains.Annotations;
 
 namespace Nova.Pts;
@@ -13,8 +14,8 @@ namespace Nova.Pts;
 [PublicAPI]
 public static class PtsExports
 {
-    private static readonly Dictionary<long, PtsStore> s_stores = [];
-    private static readonly Dictionary<long, FsIMethods> s_installedObjects = [];
+    private static readonly ConcurrentDictionary<long, PtsStore> s_stores = new();
+    private static readonly ConcurrentDictionary<long, FsIMethods> s_installedObjects = new();
     private static long s_nextContextHandle = 0x100;
     private static long s_nextInstalledObjectsHandle = 0x2000;
 
@@ -33,8 +34,7 @@ public static class PtsExports
         // so only the subtrack table is retained.
         _ = fssubpageparamethods;
 
-        long handle = s_nextInstalledObjectsHandle;
-        s_nextInstalledObjectsHandle++;
+        long handle = Interlocked.Increment(ref s_nextInstalledObjectsHandle);
         s_installedObjects[handle] = fssubtrackparamethods;
         pInstalledObjects = new IntPtr(handle);
         cInstalledObjects = 2; // subtrack + subpage
@@ -44,7 +44,7 @@ public static class PtsExports
     /// <summary>Releases the installed-object tables (<c>DestroyInstalledObjectsInfo</c>).</summary>
     public static int DestroyInstalledObjectsInfo(IntPtr pInstalledObjects)
     {
-        _ = s_installedObjects.Remove(pInstalledObjects.ToInt64());
+        _ = s_installedObjects.TryRemove(pInstalledObjects.ToInt64(), out _);
         return (int)PtsErr.None;
     }
 
@@ -59,25 +59,36 @@ public static class PtsExports
                     ? methods
                     : default
         };
-        long handle = s_nextContextHandle;
-        s_nextContextHandle++;
+        long handle = Interlocked.Increment(ref s_nextContextHandle);
         pfscontext = new IntPtr(handle);
         s_stores[handle] = store;
         return (int)PtsErr.None;
     }
 
-    /// <summary>Destroys a PTS context (<c>DestroyDocContext</c>).</summary>
+    /// <summary>Destroys a PTS context (<c>DestroyDocContext</c>), sweeping pages and any standalone subtracks.</summary>
     public static int DestroyDocContext(IntPtr pfscontext)
     {
-        if (s_stores.Remove(pfscontext.ToInt64(), out PtsStore? store))
+        if (s_stores.TryRemove(pfscontext.ToInt64(), out PtsStore? store))
         {
             foreach (FsPageState page in store.PagesSnapshot())
             {
                 PtsFormatter.DestroyPage(store, page.Handle);
             }
+
+            foreach (FsSubtrackState subtrack in store.SubtracksSnapshot())
+            {
+                PtsFormatter.DestroySubtrack(store, subtrack.Handle);
+            }
         }
 
         return (int)PtsErr.None;
+    }
+
+    public static (int Pages, int Tracks, int Subtracks) GetStoreCounts(IntPtr pfsContext)
+    {
+        return s_stores.TryGetValue(pfsContext.ToInt64(), out PtsStore? store)
+            ? (store.PageCount, store.TrackCount, store.SubtrackCount)
+            : (0, 0, 0);
     }
 
     /// <summary>Debug-flag setter (no-op on the managed path).</summary>

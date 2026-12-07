@@ -16,12 +16,14 @@ public sealed unsafe class ClassificationNativeTables : IDisposable
     private const int RowSize = 8;
 
     private List<nint>? _blocks;
+    private readonly int _attributeRowCount;
 
-    internal ClassificationNativeTables(List<nint> blocks, nint unicodeClasses, nint characterAttributes)
+    internal ClassificationNativeTables(List<nint> blocks, nint unicodeClasses, nint characterAttributes, int attributeRowCount)
     {
         _blocks = blocks;
         UnicodeClasses = unicodeClasses;
         CharacterAttributes = characterAttributes;
+        _attributeRowCount = attributeRowCount;
     }
 
     /// <summary>Root of the 17-plane <c>short***</c> class lookup.</summary>
@@ -63,6 +65,7 @@ public sealed unsafe class ClassificationNativeTables : IDisposable
     {
         ObjectDisposedException.ThrowIf(_blocks is null, this);
         ArgumentOutOfRangeException.ThrowIfNegative(classId);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(classId, _attributeRowCount);
 
         byte* rows = (byte*)CharacterAttributes;
         int offset = classId * RowSize;

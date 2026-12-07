@@ -188,6 +188,35 @@ internal sealed class PtsStore
         return _subtracks.TryGetValue(handle.ToInt64(), out FsSubtrackState? subtrack) ? subtrack : null;
     }
 
+    public int PageCount => _pages.Count;
+
+    public int TrackCount => _tracks.Count;
+
+    public int SubtrackCount => _subtracks.Count;
+
+    /// <summary>Removes a track handle (and any aliases pointing to that track) from the store.</summary>
+    public void RemoveTrack(FsTrackState track)
+    {
+        _ = _tracks.Remove(track.Handle.ToInt64());
+        List<long>? aliases = null;
+        foreach (KeyValuePair<long, FsTrackState> pair in _tracks)
+        {
+            if (ReferenceEquals(pair.Value, track))
+            {
+                aliases ??= [];
+                aliases.Add(pair.Key);
+            }
+        }
+
+        if (aliases is not null)
+        {
+            foreach (long key in aliases)
+            {
+                _ = _tracks.Remove(key);
+            }
+        }
+    }
+
     /// <summary>Removes a page and its tracks (without destroying client objects).</summary>
     public void RemovePage(IntPtr handle)
     {
@@ -195,7 +224,8 @@ internal sealed class PtsStore
         {
             foreach (FsTrackState track in page.Tracks)
             {
-                _ = _tracks.Remove(track.Handle.ToInt64());
+                RemoveTrack(track);
+                _ = _subtracks.Remove(track.Handle.ToInt64());
             }
 
             _ = _pages.Remove(handle.ToInt64());
@@ -326,5 +356,11 @@ internal sealed class PtsStore
     public List<FsPageState> PagesSnapshot()
     {
         return [.. _pages.Values];
+    }
+
+    /// <summary>Snapshot of every registered subtrack (for context teardown).</summary>
+    public List<FsSubtrackState> SubtracksSnapshot()
+    {
+        return [.. _subtracks.Values];
     }
 }

@@ -30,6 +30,11 @@ public static class CharTypeClassifier
     /// </summary>
     public static void GetStringType(uint infoType, ReadOnlySpan<char> source, Span<ushort> types)
     {
+        if (types.Length < source.Length)
+        {
+            throw new ArgumentException("Destination types span must be at least as long as source.", nameof(types));
+        }
+
         ushort[] table = infoType switch
         {
             CtCtype1 => Baked.Value.Ctype1,

@@ -209,9 +209,12 @@ internal static class PtsFormatter
         foreach (FsTrackState track in page.Tracks)
         {
             DestroyParaList(store, track.Paras);
+            store.RemoveTrack(track);
+            store.RemoveSubtrack(track.Handle);
         }
 
         page.Tracks.Clear();
+        page.Sections.Clear();
         return FormatPageInto(store, sectionName, page, out fmt);
     }
 
@@ -340,69 +343,83 @@ internal static class PtsFormatter
         _ = store.RegisterSubtrack(subtrack);
 
         int totalDvr = 0;
-        PtsErr err = info.GetFirstPara(client, segment, out int fSuccessful, out IntPtr nmp);
-        if (err != 0)
+        bool succeeded = false;
+        try
         {
-            return err;
-        }
-
-        while (fSuccessful != 0)
-        {
-            FsPap pap = default;
-            err = info.GetParaProperties(client, nmp, ref pap);
+            PtsErr err = info.GetFirstPara(client, segment, out int fSuccessful, out IntPtr nmp);
             if (err != 0)
             {
                 return err;
             }
 
-            if (pap.Idobj == PtsStore.TextParagraphObjectId)
+            while (fSuccessful != 0)
             {
-                err = FormatTextParagraph(store, nmp, fswdir, ur, dur, out FsParaState para);
+                FsPap pap = default;
+                err = info.GetParaProperties(client, nmp, ref pap);
                 if (err != 0)
                 {
                     return err;
                 }
 
-                subtrack.Paras.Add(para);
-                totalDvr += para.DvrUsed;
-            }
-            else if (pap.Idobj == ContainerParagraphObjectId)
-            {
-                // Nested container paragraph (a Block such as Paragraph): dispatch through the
-                // installed-object method, which routes to the host's ContainerParagraph and back
-                // into FormatSubtrack for the container's own content.
-                err = FormatContainerParagraph(store, nmp, fswdir, ur, dur, out FsParaState containerPara);
+                if (pap.Idobj == PtsStore.TextParagraphObjectId)
+                {
+                    err = FormatTextParagraph(store, nmp, fswdir, ur, dur, out FsParaState para);
+                    if (err != 0)
+                    {
+                        return err;
+                    }
+
+                    subtrack.Paras.Add(para);
+                    totalDvr += para.DvrUsed;
+                }
+                else if (pap.Idobj == ContainerParagraphObjectId)
+                {
+                    // Nested container paragraph (a Block such as Paragraph): dispatch through the
+                    // installed-object method, which routes to the host's ContainerParagraph and back
+                    // into FormatSubtrack for the container's own content.
+                    err = FormatContainerParagraph(store, nmp, fswdir, ur, dur, out FsParaState containerPara);
+                    if (err != 0)
+                    {
+                        return err;
+                    }
+
+                    subtrack.Paras.Add(containerPara);
+                    totalDvr += containerPara.DvrUsed;
+                }
+                else
+                {
+                    throw new PtsException($"paragraph idobj {pap.Idobj} (tables, floaters, figures, UIElement paragraphs)");
+                }
+
+                err = info.GetNextPara(client, segment, nmp, out int fFound, out IntPtr nmpNext);
                 if (err != 0)
                 {
                     return err;
                 }
 
-                subtrack.Paras.Add(containerPara);
-                totalDvr += containerPara.DvrUsed;
-            }
-            else
-            {
-                throw new PtsException($"paragraph idobj {pap.Idobj} (tables, floaters, figures, UIElement paragraphs)");
+                if (fFound == 0)
+                {
+                    break;
+                }
+
+                nmp = nmpNext;
             }
 
-            err = info.GetNextPara(client, segment, nmp, out int fFound, out IntPtr nmpNext);
-            if (err != 0)
-            {
-                return err;
-            }
-
-            if (fFound == 0)
-            {
-                break;
-            }
-
-            nmp = nmpNext;
+            dvrUsed = totalDvr;
+            bbox = new FsBbox(1, new FsRect(0, 0, dur, totalDvr));
+            subtrack.Fsrc = new FsRect(ur, vr, dur, totalDvr);
+            subtrack.Bbox = bbox;
+            succeeded = true;
         }
-
-        dvrUsed = totalDvr;
-        bbox = new FsBbox(1, new FsRect(0, 0, dur, totalDvr));
-        subtrack.Fsrc = new FsRect(ur, vr, dur, totalDvr);
-        subtrack.Bbox = bbox;
+        finally
+        {
+            if (!succeeded)
+            {
+                DestroyParaList(store, subtrack.Paras);
+                subtrack.Paras.Clear();
+                store.RemoveSubtrack(subtrack.Handle);
+            }
+        }
         store.SubtrackHandle = subtrack.Handle;
         return PtsErr.None;
     }
@@ -472,21 +489,22 @@ internal static class PtsFormatter
             return err;
         }
 
-        FsTxtProps txtProps = default;
-        err = info.GetTextProperties(client, nmp, 0, ref txtProps);
-        if (err != 0)
-        {
-            return err;
-        }
-
-        uint paraFswdir = txtProps.Fswdir != 0 ? txtProps.Fswdir : fswdir;
-
         List<FsLineState> lines = [];
         int dcp = 0;
         int vr = 0;
         bool firstLine = true;
+        bool succeeded = false;
         try
         {
+            FsTxtProps txtProps = default;
+            err = info.GetTextProperties(client, nmp, 0, ref txtProps);
+            if (err != 0)
+            {
+                return err;
+            }
+
+            uint paraFswdir = txtProps.Fswdir != 0 ? txtProps.Fswdir : fswdir;
+
             while (true)
             {
                 err = info.FormatLine(
@@ -554,37 +572,40 @@ internal static class PtsFormatter
                     break;
                 }
             }
-        }
-        catch
-        {
-            foreach (FsLineState line in lines)
+
+            para = new FsParaState
             {
-                if (line.Pfsline != IntPtr.Zero)
-                {
-                    _ = info.DestroyLine(client, line.Pfsline);
-                }
-
-                if (line.Pfsbreakreclineclient != IntPtr.Zero)
-                {
-                    _ = info.DestroyLineBreakRecord(client, line.Pfsbreakreclineclient);
-                }
-            }
-
-            _ = info.DestroyParaclient(client, paraClient);
-            throw;
+                Nmp = nmp,
+                Pfsparaclient = paraClient,
+                Idobj = PtsStore.TextParagraphObjectId,
+                Fswdir = paraFswdir,
+                Lines = lines,
+                DvrUsed = vr,
+                DvrTopSpace = 0,
+                Bbox = new FsBbox(1, new FsRect(0, 0, dur, vr))
+            };
+            succeeded = true;
+            return PtsErr.None;
         }
-
-        para = new FsParaState
+        finally
         {
-            Nmp = nmp,
-            Pfsparaclient = paraClient,
-            Idobj = PtsStore.TextParagraphObjectId,
-            Fswdir = paraFswdir,
-            Lines = lines,
-            DvrUsed = vr,
-            DvrTopSpace = 0,
-            Bbox = new FsBbox(1, new FsRect(0, 0, dur, vr))
-        };
-        return PtsErr.None;
+            if (!succeeded)
+            {
+                foreach (FsLineState line in lines)
+                {
+                    if (line.Pfsline != IntPtr.Zero)
+                    {
+                        _ = info.DestroyLine(client, line.Pfsline);
+                    }
+
+                    if (line.Pfsbreakreclineclient != IntPtr.Zero)
+                    {
+                        _ = info.DestroyLineBreakRecord(client, line.Pfsbreakreclineclient);
+                    }
+                }
+
+                _ = info.DestroyParaclient(client, paraClient);
+            }
+        }
     }
 }

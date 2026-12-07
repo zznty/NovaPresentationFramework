@@ -608,6 +608,54 @@ public sealed class PtsEngineTests
         }
     }
 
+    [Fact]
+    public void UpdatePage_Repeated50Times_DoesNotLeakTracksOrSubtracks()
+    {
+        var host = new Host();
+        FsContextInfo info = host.BuildContextInfo();
+        Assert.Equal(0, PtsExports.CreateDocContext(ref info, out IntPtr context));
+        try
+        {
+            Assert.Equal(0, PtsExports.FsCreatePageBottomless(context, SectionHandle, out _, out IntPtr page));
+            (int Pages, int Tracks, int Subtracks) initial = PtsExports.GetStoreCounts(context);
+
+            for (int i = 0; i < 50; i++)
+            {
+                Assert.Equal(0, PtsExports.FsUpdateBottomlessPage(context, page, SectionHandle, out _));
+            }
+
+            (int Pages, int Tracks, int Subtracks) after = PtsExports.GetStoreCounts(context);
+            Assert.Equal(initial.Pages, after.Pages);
+            Assert.Equal(initial.Tracks, after.Tracks);
+            Assert.Equal(initial.Subtracks, after.Subtracks);
+        }
+        finally
+        {
+            _ = PtsExports.DestroyDocContext(context);
+        }
+    }
+
+    [Fact]
+    public void FormatSubtrack_GetTextPropertiesError_DestroysParaClientAndRemovesSubtrack()
+    {
+        var host = new Host();
+        FsContextInfo info = host.BuildContextInfo();
+        info.GetTextProperties = (IntPtr _, IntPtr _, int _, ref FsTxtProps _) => PtsErr.InvalidParameter;
+
+        Assert.Equal(0, PtsExports.CreateDocContext(ref info, out IntPtr context));
+        try
+        {
+            int err = PtsExports.FsCreatePageBottomless(context, SectionHandle, out _, out _);
+            Assert.Equal((int)PtsErr.InvalidParameter, err);
+            Assert.Equal(1, host.DestroyParaClientCalls);
+            Assert.Equal(0, PtsExports.GetStoreCounts(context).Subtracks);
+        }
+        finally
+        {
+            _ = PtsExports.DestroyDocContext(context);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Struct layout pins vs the WPF nest ABI (PresentationFramework, internal types via
     // reflection). The Pts.cs wrapper reinterprets the pure-data structs with Unsafe.As, so the

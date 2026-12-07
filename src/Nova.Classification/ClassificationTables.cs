@@ -107,6 +107,6 @@ public sealed class ClassificationTables
                 row.LineBreak);
         }
 
-        return new ClassificationNativeTables(blocks, planes, attrs);
+        return new ClassificationNativeTables(blocks, planes, attrs, _attributes.Length);
     }
 }

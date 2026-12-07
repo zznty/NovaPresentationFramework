@@ -175,4 +175,22 @@ public sealed class ClassificationTests
             Assert.Equal(0, attr.LineBreak);
         }
     }
+
+    [Fact]
+    public void CharTypeClassifier_ShortDestinationSpan_ThrowsArgumentException()
+    {
+        _ = Assert.Throws<ArgumentException>(() =>
+        {
+            Span<ushort> shortBuf = stackalloc ushort[2];
+            CharTypeClassifier.GetStringType(1, "hello", shortBuf);
+        });
+    }
+
+    [Fact]
+    public void NativeTables_AttributeOf_OutOfRangeClassId_ThrowsArgumentOutOfRangeException()
+    {
+        using ClassificationNativeTables native = Tables.PinNative();
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => native.AttributeOf(Tables.ClassCount));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => native.AttributeOf(int.MaxValue / 8));
+    }
 }
