@@ -106,23 +106,53 @@ public sealed class GtkSource(string settingsIniPath, string colorsCssPath) : IT
         return text is null ? IniFile.Parse(string.Empty) : IniFile.Parse(text);
     }
 
-    private static void ApplyFont(string? fontName, ThemeData data)
+    internal static (string? Family, int? PointSize) ParseGtkFontName(string? fontName)
     {
         if (string.IsNullOrWhiteSpace(fontName))
         {
-            return;
+            return (null, null);
         }
 
-        string[] parts = fontName.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length == 0 || parts[0].Length == 0)
+        string trimmed = fontName.Trim().Trim('"', '\'');
+        if (trimmed.Length == 0)
         {
-            return;
+            return (null, null);
         }
 
-        data.FontFamily = parts[0];
-        if (parts.Length > 1
-            && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pointSize)
-            && pointSize > 0)
+        // KDE writes "Noto Sans, 10"; standard GTK/Pango writes "Noto Sans 10".
+        if (trimmed.Contains(',', StringComparison.Ordinal))
+        {
+            string[] parts = trimmed.Split(',', StringSplitOptions.TrimEntries);
+            string? family = parts.Length > 0 && parts[0].Length > 0 ? parts[0] : null;
+            int? size = parts.Length > 1
+                && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double pt)
+                && pt > 0
+                ? (int)Math.Round(pt, MidpointRounding.AwayFromZero)
+                : null;
+            return (family, size);
+        }
+
+        int lastSpace = trimmed.LastIndexOf(' ');
+        if (lastSpace > 0
+            && double.TryParse(trimmed[(lastSpace + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out double pangoPt)
+            && pangoPt > 0)
+        {
+            string family = trimmed[..lastSpace].Trim();
+            return (family.Length > 0 ? family : null, (int)Math.Round(pangoPt, MidpointRounding.AwayFromZero));
+        }
+
+        return (trimmed, null);
+    }
+
+    private static void ApplyFont(string? fontName, ThemeData data)
+    {
+        (string? family, int? pointSize) = ParseGtkFontName(fontName);
+        if (!string.IsNullOrWhiteSpace(family))
+        {
+            data.FontFamily = family;
+        }
+
+        if (pointSize is > 0)
         {
             data.FontPointSize = pointSize;
         }

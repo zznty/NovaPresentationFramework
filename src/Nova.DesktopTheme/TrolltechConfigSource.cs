@@ -103,7 +103,24 @@ public sealed class TrolltechConfigSource(string path) : IThemeSource
         if (int.TryParse(parts[4].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int weight)
             && weight > 0)
         {
-            data.FontWeight = weight;
+            // Qt5 QFont::Weight uses 0..99 (Normal=50, Bold=75); Qt6 uses OpenType 100..1000.
+            data.FontWeight = weight <= 99 ? MapQt5WeightToOpenType(weight) : weight;
         }
+    }
+
+    internal static int MapQt5WeightToOpenType(int qt5Weight)
+    {
+        return qt5Weight switch
+        {
+            <= 12 => 100,
+            <= 25 => 200,
+            <= 37 => 300,
+            <= 50 => 400,
+            <= 57 => 500,
+            <= 63 => 600,
+            <= 75 => 700,
+            <= 81 => 800,
+            _ => 900
+        };
     }
 }

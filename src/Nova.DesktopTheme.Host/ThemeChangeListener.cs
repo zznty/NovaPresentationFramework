@@ -17,10 +17,11 @@ public sealed class ThemeChangeListener : IDisposable
     private readonly Dispatcher _dispatcher;
     private int _disposed;
 
-    public ThemeChangeListener(Dispatcher dispatcher, string homeDirectory)
+    public ThemeChangeListener(Dispatcher dispatcher, string? homeDirectory = null)
     {
+        DesktopThemeApplier.MarkBridgeLoaded();
         _dispatcher = dispatcher;
-        string configDir = Path.Combine(homeDirectory, ".config");
+        string configDir = DesktopThemeApplier.ResolveConfigDirectory(homeDirectory);
 
         _fileMonitor = new ThemeChangeMonitor(
             configDir,

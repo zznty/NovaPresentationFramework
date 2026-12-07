@@ -1,0 +1,22 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemResources.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemResources.cs
+index 73420f3..61dd876 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemResources.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemResources.cs
+@@ -1181,7 +1181,7 @@
+             return dpiScale;
+         }
+ 
+-    private static void OnThemeChanged()
++    internal static void OnThemeChanged()
+         {
+             ResourceDictionaries.OnThemeChanged();
+             UxThemeWrapper.OnThemeChanged();
+@@ -1206,7 +1206,7 @@
+             }
+         }
+ 
+-        private static void OnSystemValueChanged()
++        internal static void OnSystemValueChanged()
+         {
+             lock (ThemeDictionaryLock)
+             {

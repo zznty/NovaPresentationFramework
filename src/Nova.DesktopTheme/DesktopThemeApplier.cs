@@ -68,10 +68,37 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
             StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Builds the KDE-first production source chain from the default config paths.</summary>
-    public static DesktopThemeApplier CreateDefault(string homeDirectory)
+    /// <summary>
+    /// Resolves the desktop configuration root consistently across palette, GTK metrics, and
+    /// file watchers: explicit <paramref name="homeDirectory"/> → <c>NOVA_DESKTOP_THEME_HOME/.config</c>
+    /// → <c>XDG_CONFIG_HOME</c> → <c>~/.config</c>.
+    /// </summary>
+    public static string ResolveConfigDirectory(string? homeDirectory = null)
     {
-        string configDir = Path.Combine(homeDirectory, ".config");
+        if (!string.IsNullOrWhiteSpace(homeDirectory))
+        {
+            return Path.Combine(homeDirectory, ".config");
+        }
+
+        string? fixtureHome = Environment.GetEnvironmentVariable("NOVA_DESKTOP_THEME_HOME");
+        if (!string.IsNullOrWhiteSpace(fixtureHome))
+        {
+            return Path.Combine(fixtureHome, ".config");
+        }
+
+        string? xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgConfig))
+        {
+            return xdgConfig;
+        }
+
+        return Path.Combine(GetHomeDirectory(), ".config");
+    }
+
+    /// <summary>Builds the KDE-first production source chain from the default config paths.</summary>
+    public static DesktopThemeApplier CreateDefault(string? homeDirectory = null)
+    {
+        string configDir = ResolveConfigDirectory(homeDirectory);
         return new DesktopThemeApplier(
         [
             new PortalAppearanceSource(),
@@ -79,7 +106,10 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
             new TrolltechConfigSource(Path.Combine(configDir, "Trolltech.conf")),
             new GtkSource(
                 Path.Combine(configDir, "gtk-3.0", "settings.ini"),
-                Path.Combine(configDir, "gtk-3.0", "colors.css"))
+                Path.Combine(configDir, "gtk-3.0", "colors.css")),
+            new GtkSource(
+                Path.Combine(configDir, "gtk-4.0", "settings.ini"),
+                Path.Combine(configDir, "gtk-4.0", "colors.css"))
         ]);
     }
 
@@ -95,8 +125,13 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
             return inner;
         }
 
-        WarnIfBridgeMissing();
-        return ApplyToProvider(inner, CreateDefault(GetHomeDirectory()));
+        IHostMetrics? applied = ApplyToProvider(inner, CreateDefault());
+        if (LastAppliedProvider is not null)
+        {
+            WarnIfBridgeMissing();
+        }
+
+        return applied;
     }
 
     private static void WarnIfBridgeMissing()

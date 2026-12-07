@@ -184,12 +184,48 @@ public sealed partial class DesktopThemeHostTests
                             var sb = (System.Windows.Media.Animation.BeginStoryboard)action;
                             foreach (System.Windows.Media.Animation.ColorAnimation anim in sb.Storyboard.Children.Cast<System.Windows.Media.Animation.ColorAnimation>())
                             {
-                                Console.WriteLine($"PROBE exit to={anim.To} dur={anim.Duration.TimeSpan.Milliseconds} target={System.Windows.Media.Animation.Storyboard.GetTargetName(anim)}");
+                                Console.WriteLine($"PROBE exit to={anim.To} dur={anim.Duration.TimeSpan.Milliseconds} target={System.Windows.Media.Animation.Storyboard.GetTargetName(anim)} prop={System.Windows.Media.Animation.Storyboard.GetTargetProperty(anim)}");
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    [Fact]
+    public void BezierEasingFunction_EaseInCurve_IsNotMirroredByDefaultEaseOut()
+    {
+        // CSS ease-in: cubic-bezier(0.42, 0, 1, 1) starts slow (f(0.25) < 0.15).
+        // Before fix, EasingFunctionBase defaulted to EaseOut, mirroring f(0.25) to > 0.85!
+        var easeIn = new BezierEasingFunction { X1 = 0.42, Y1 = 0.0, X2 = 1.0, Y2 = 1.0 };
+        Assert.Equal(System.Windows.Media.Animation.EasingMode.EaseIn, easeIn.EasingMode);
+        double y = easeIn.Ease(0.25);
+        Assert.True(y < 0.2, $"expected CSS ease-in at t=0.25 to be < 0.2, got {y}");
+    }
+
+    [Fact]
+    public void TransitionAnimations_ControlKeys_MatchAdwaitaDefaultControls()
+    {
+        GtkThemeMetrics baseline = GtkThemeMetrics.AdwaitaDefault;
+        Type[] styledControls =
+        [
+            typeof(System.Windows.Controls.Button),
+            typeof(System.Windows.Controls.Primitives.ToggleButton),
+            typeof(System.Windows.Controls.CheckBox),
+            typeof(System.Windows.Controls.RadioButton),
+            typeof(System.Windows.Controls.TextBox),
+            typeof(System.Windows.Controls.ComboBox),
+            typeof(System.Windows.Controls.ComboBoxItem),
+            typeof(System.Windows.Controls.MenuItem),
+            typeof(System.Windows.Controls.TabItem),
+        ];
+        Type animType = typeof(DesktopThemeHost).Assembly.GetType("Nova.DesktopTheme.Host.TransitionAnimations", throwOnError: true)!;
+        System.Reflection.MethodInfo controlKeyMethod = animType.GetMethod("ControlKey", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        foreach (Type t in styledControls)
+        {
+            string key = (string)controlKeyMethod.Invoke(null, [t])!;
+            Assert.True(baseline.Controls.ContainsKey(key), $"ControlKey({t.Name})='{key}' missing from AdwaitaDefault.Controls");
         }
     }
 }

@@ -38,16 +38,15 @@ internal static class TransitionAnimations
         [("togglebutton", "BorderBrush")] = "Adwaita.Button.BorderColor",
         [("togglebutton", "Foreground")] = "Adwaita.Button.ForegroundColor",
         [("combobox", "Background")] = "Adwaita.Button.BackgroundColor",
-        [("checkbox", "Background")] = "Adwaita.Entry.BackgroundColor",
+        [("combobox", "Foreground")] = "Adwaita.Button.ForegroundColor",
+        [("checkbutton", "Background")] = "Adwaita.Entry.BackgroundColor",
         [("radiobutton", "Fill")] = "Adwaita.Entry.BackgroundColor",
         [("radiobutton", "Stroke")] = "Adwaita.Button.BorderColor",
-        [("textbox", "BorderBrush")] = "Adwaita.Button.BorderColor",
-        [("comboboxitem", "Background")] = "Adwaita.Entry.BackgroundColor",
-        [("comboboxitem", "Foreground")] = "Adwaita.Button.ForegroundColor",
+        [("entry", "BorderBrush")] = "Adwaita.Button.BorderColor",
         [("menuitem", "Background")] = "Adwaita.Entry.BackgroundColor",
         [("menuitem", "Foreground")] = "Adwaita.Button.ForegroundColor",
-        [("tabitem", "Background")] = "Transparent",
-        [("tabitem", "BorderBrush")] = "Transparent",
+        [("tab", "Background")] = "Transparent",
+        [("tab", "BorderBrush")] = "Transparent",
     };
 
     /// <summary>
@@ -192,19 +191,19 @@ internal static class TransitionAnimations
         return null;
     }
 
-    private static string ControlKey(Type targetType)
+    internal static string ControlKey(Type targetType)
     {
         string key = targetType switch
         {
             _ when targetType == typeof(Button) => "button",
             _ when targetType == typeof(ToggleButton) => "togglebutton",
-            _ when targetType == typeof(CheckBox) => "checkbox",
+            _ when targetType == typeof(CheckBox) => "checkbutton",
             _ when targetType == typeof(RadioButton) => "radiobutton",
-            _ when targetType == typeof(TextBox) => "textbox",
+            _ when targetType == typeof(TextBox) => "entry",
             _ when targetType == typeof(ComboBox) => "combobox",
-            _ when targetType == typeof(ComboBoxItem) => "comboboxitem",
+            _ when targetType == typeof(ComboBoxItem) => "combobox",
             _ when targetType == typeof(MenuItem) => "menuitem",
-            _ when targetType == typeof(TabItem) => "tabitem",
+            _ when targetType == typeof(TabItem) => "tab",
             _ => targetType.Name.ToUpperInvariant(),
         };
         return key;

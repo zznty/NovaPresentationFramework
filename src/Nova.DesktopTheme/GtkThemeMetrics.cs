@@ -254,10 +254,10 @@ public sealed class GtkThemeMetrics
     public static GtkThemeMetrics Load()
     {
         GtkCssTheme.GtkCssSource source = GtkCssTheme.DiscoverCssSource();
-        GtkThemeMetrics result = source.Css is null ? AdwaitaDefault : FromCss(source.Css);
+        GtkThemeMetrics result = source.Css is null ? AdwaitaDefault.Clone() : FromCss(source.Css);
         result.IsDark = source.IsDark;
-        result.FontFamily = source.FontFamily;
-        result.FontSizePt = source.FontSizePt;
+        result.FontFamily = source.FontFamily ?? result.FontFamily;
+        result.FontSizePt = source.FontSizePt ?? result.FontSizePt;
         return result;
     }
 

@@ -30,7 +30,7 @@ public static class GtkCssTheme
         RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     private static readonly Regex FontName = new(
-        @"^\s*gtk-font-name\s*=\s*(?<family>[^,]+),\s*(?<size>[0-9.]+)",
+        @"^\s*gtk-font-name\s*=\s*(?<value>.+)$",
         RegexOptions.Compiled | RegexOptions.Multiline);
 
     private static readonly Regex ImportPattern = new(
@@ -67,9 +67,7 @@ public static class GtkCssTheme
 
     internal static GtkCssSource DiscoverCssSource()
     {
-        string configRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".config");
+        string configRoot = DesktopThemeApplier.ResolveConfigDirectory();
 
         string gtk3Settings = Path.Combine(configRoot, "gtk-3.0", "settings.ini");
         string gtk4Settings = Path.Combine(configRoot, "gtk-4.0", "settings.ini");
@@ -100,32 +98,38 @@ public static class GtkCssTheme
 
     private static (string? Family, double? SizePt)? ReadFontName(string settingsPath)
     {
-        if (!File.Exists(settingsPath))
+        string? text = ThemeFile.TryReadText(settingsPath);
+        if (text is null)
         {
             return null;
         }
 
-        Match match = FontName.Match(File.ReadAllText(settingsPath));
-        return match.Success &&
-               double.TryParse(match.Groups["size"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double size)
-            ? (match.Groups["family"].Value.Trim(), size)
-            : null;
+        Match match = FontName.Match(text);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        (string? family, int? size) = GtkSource.ParseGtkFontName(match.Groups["value"].Value);
+        return family is not null ? (family, size) : null;
     }
 
     private static string? ReadThemeName(string settingsPath)
     {
-        if (!File.Exists(settingsPath))
+        string? text = ThemeFile.TryReadText(settingsPath);
+        if (text is null)
         {
             return null;
         }
 
-        Match match = ThemeName.Match(File.ReadAllText(settingsPath));
+        Match match = ThemeName.Match(text);
         return match.Success ? match.Groups["name"].Value : null;
     }
 
     private static bool ReadPreferDark(string settingsPath)
     {
-        return File.Exists(settingsPath) && PreferDark.IsMatch(File.ReadAllText(settingsPath));
+        string? text = ThemeFile.TryReadText(settingsPath);
+        return text is not null && PreferDark.IsMatch(text);
     }
 
     /// <summary>
@@ -139,7 +143,12 @@ public static class GtkCssTheme
             return;
         }
 
-        string text = File.ReadAllText(path);
+        string? text = ThemeFile.TryReadText(path);
+        if (text is null)
+        {
+            return;
+        }
+
         string dir = Path.GetDirectoryName(path) ?? string.Empty;
         foreach (Match match in ImportPattern.Matches(text))
         {
@@ -222,7 +231,7 @@ public static class GtkCssTheme
                                      or ArgumentException
                                      or KeyNotFoundException)
         {
-            return baseline;
+            return baseline.Clone();
         }
 
         GtkThemeMetrics result = baseline.Clone();
@@ -371,7 +380,11 @@ public static class GtkCssTheme
         if (raw.TryGetValue(value, out string? referenced))
         {
             GtkColor? referencedColor = ResolveColor(referenced, raw, resolved, depth + 1);
-            resolved[value] = referencedColor ?? default;
+            if (referencedColor is { } found)
+            {
+                resolved[value] = found;
+            }
+
             return referencedColor;
         }
 
@@ -564,10 +577,10 @@ public static class GtkCssTheme
 
                 if (i == compounds.Count - 1 && control is null)
                 {
-                    // Widget parts (scale > trough/highlight/slider) attach to
-                    // their ancestor control.
+                    // Widget parts (scale > [contents >] trough [> highlight/slider]) attach to
+                    // their ancestor scale control regardless of nesting depth.
                     control = element is "trough" or "highlight" or "slider"
-                        ? (ancestorElement == "scale" ? "scale" : null)
+                        ? (HasAncestorElement(compounds, "scale") ? "scale" : null)
                         : ResolveControl(element, compounds);
                     part = element is "trough" or "highlight" or "slider" ? element : null;
                 }
@@ -583,6 +596,26 @@ public static class GtkCssTheme
                 yield return new SelectorMatch(ids, classes, tags, control, state, compounds.Count == 1, lastCompoundClasses == 0 && !lastCompoundLinking, part);
             }
         }
+    }
+
+    private static bool HasAncestorElement(List<string> compounds, string targetElement)
+    {
+        for (int i = 0; i < compounds.Count - 1; i++)
+        {
+            string c = compounds[i];
+            int pos = 0;
+            while (pos < c.Length && IsNameChar(c[pos]))
+            {
+                pos++;
+            }
+
+            if (pos > 0 && string.Equals(c[..pos], targetElement, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? ResolveControl(string element, List<string> compounds)
@@ -774,35 +807,39 @@ public static class GtkCssTheme
         GtkStateMetrics state = StateFor(metrics, application.State);
         GtkColor currentColor = metrics.Normal.Color ?? theme.TextColor;
         bool plainStructure = application.Plain && application.Classes == 0 && application.Ids == 0;
-        switch (property)
+
+        if (application.Control == "scale" && application.Part is "trough" or "highlight" or "slider")
         {
-            case "scale" when application.Part == "trough" && property is "BACKGROUND-COLOR" or "BACKGROUND":
+            if (application.Part == "trough" && property is "BACKGROUND-COLOR" or "BACKGROUND")
+            {
                 if (ResolveValue(value, defines, currentColor) is { } troughColor)
                 {
                     metrics.TroughColor = troughColor;
                 }
-
-                return;
-
-            case "scale" when application.Part == "highlight" && property is "BACKGROUND-IMAGE" or "BACKGROUND-COLOR":
-                if (ResolveImageColor(value, defines, currentColor) is { } fillColor)
+            }
+            else if (application.Part == "highlight" && property is "BACKGROUND-IMAGE" or "BACKGROUND-COLOR")
+            {
+                GtkColor? fillColor = property == "BACKGROUND-COLOR"
+                    ? ResolveValue(value, defines, currentColor)
+                    : ResolveImageColor(value, defines, currentColor);
+                if (fillColor is { } fc)
                 {
-                    metrics.FillColor = fillColor;
+                    metrics.FillColor = fc;
                 }
-
-                return;
-
-            case "scale" when application.Part == "slider" && property is "COLOR" or "BACKGROUND-COLOR":
+            }
+            else if (application.Part == "slider" && property is "COLOR" or "BACKGROUND-COLOR")
+            {
                 if (ResolveValue(value, defines, currentColor) is { } thumbColor)
                 {
                     metrics.ThumbColor = thumbColor;
                 }
+            }
 
-                return;
+            return;
+        }
 
-            case "TROUGH" or "HIGHLIGHT" or "SLIDER":
-                return;
-
+        switch (property)
+        {
             case "TRANSITION":
                 metrics.Transitions.Clear();
                 foreach (CssTransition transition in TransitionParser.ParseShorthand(value))

@@ -23,10 +23,6 @@ public static class DesktopThemeHost
 {
     static DesktopThemeHost()
     {
-        // Marks the bridge as wired so DesktopThemeApplier.Apply can warn (once) when the
-        // opt-in is on but this assembly was never referenced/used — the silent live-restyle
-        // no-op failure mode. Runs the first time the app touches this type (IsActive,
-        // ApplyLive, or ThemeChangeListener construction).
         DesktopThemeApplier.MarkBridgeLoaded();
     }
 
@@ -53,11 +49,20 @@ public static class DesktopThemeHost
         provider.ReplacePalette(palette);
         Metrics = GtkThemeMetrics.Load();
 
-        // The Windows WM_THEMECHANGED flow: clear the color/brush memoization, clear the
-        // parameters cache + derived theme properties, then walk the live trees.
+        // Mirror Windows WM_SYSCOLORCHANGE / WM_THEMECHANGED / WM_SETTINGCHANGE:
+        // invalidate caches AND clear SystemResources._resourceCache + reload ThemeManager
+        // so {DynamicResource {x:Static SystemColors.*Key}} and Fluent Light/Dark update live.
         _ = System.Windows.SystemColors.InvalidateCache();
         System.Windows.SystemParameters.InvalidateCache();
         System.Windows.SystemParameters.InvalidateDerivedThemeRelatedProperties();
+        System.Windows.SystemParameters.InvalidateWindowFrameThicknessProperties();
+        System.Windows.SystemResources.OnSystemValueChanged();
+        System.Windows.SystemResources.OnThemeChanged();
+        if (System.Windows.ThemeManager.IsFluentThemeEnabled || System.Windows.ThemeManager.FluentEnabledWindows.Count > 0)
+        {
+            System.Windows.ThemeManager.OnSystemThemeChanged();
+        }
+
         InvalidateLiveTrees();
         return true;
     }
@@ -83,20 +88,40 @@ public static class DesktopThemeHost
 
     private static void InvalidateLiveTrees()
     {
-        // Replicates SystemResources.InvalidateTreeResources(SysColorsOrSettingsChangeInfo):
-        // walk every PresentationSource's root visual and invalidate its resources so the
-        // DynamicResource expressions re-resolve against the fresh SystemColors.
+        // Replicates SystemResources.InvalidateResources: walk each PresentationSource on
+        // its own Dispatcher so multi-UI-thread applications never hit cross-thread VerifyAccess.
         foreach (System.Windows.PresentationSource source in System.Windows.PresentationSource.CurrentSources)
         {
-            if (source.IsDisposed || source.RootVisual is not System.Windows.FrameworkElement root)
+            if (source.IsDisposed)
             {
                 continue;
             }
 
-            System.Windows.TreeWalkHelper.InvalidateOnResourcesChange(
-                root,
-                fce: null,
-                System.Windows.ResourcesChangeInfo.SysColorsOrSettingsChangeInfo);
+            System.Windows.Threading.Dispatcher? dispatcher = source.Dispatcher;
+            if (dispatcher is null || dispatcher.CheckAccess())
+            {
+                InvalidateSourceTree(source);
+            }
+            else
+            {
+                System.Windows.PresentationSource captured = source;
+                _ = dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Normal,
+                    new Action(() => InvalidateSourceTree(captured)));
+            }
         }
+    }
+
+    private static void InvalidateSourceTree(System.Windows.PresentationSource source)
+    {
+        if (source.IsDisposed || source.RootVisual is not System.Windows.FrameworkElement root)
+        {
+            return;
+        }
+
+        System.Windows.TreeWalkHelper.InvalidateOnResourcesChange(
+            root,
+            fce: null,
+            System.Windows.ResourcesChangeInfo.SysColorsOrSettingsChangeInfo);
     }
 }

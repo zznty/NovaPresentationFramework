@@ -10,6 +10,12 @@ namespace Nova.DesktopTheme.Host;
 /// </summary>
 public sealed class BezierEasingFunction : EasingFunctionBase
 {
+    public BezierEasingFunction()
+    {
+        // EasingFunctionBase defaults to EaseOut, which mirrors EaseInCore(t) as 1 - EaseInCore(1 - t).
+        // CSS cubic-bezier(x1, y1, x2, y2) is already the full curve from (0,0) to (1,1).
+        EasingMode = EasingMode.EaseIn;
+    }
     public static readonly DependencyProperty X1Property = DependencyProperty.Register(
         nameof(X1), typeof(double), typeof(BezierEasingFunction), new PropertyMetadata(0.0));
 

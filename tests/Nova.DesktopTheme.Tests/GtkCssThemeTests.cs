@@ -197,4 +197,48 @@ public sealed partial class GtkCssThemeTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void ScaleParts_TroughHighlightSlider_ExtractColorsFromCss()
+    {
+        const string css = """
+            scale > trough { background-color: #123456; }
+            scale > trough > highlight { background-color: #22aa44; }
+            scale > trough > slider { background-color: #ff8800; }
+            """;
+        GtkThemeMetrics theme = GtkThemeMetrics.FromCss(css);
+        GtkControlMetrics scale = theme.Controls["scale"];
+        Assert.Equal(new GtkColor(0x12, 0x34, 0x56), scale.TroughColor);
+        Assert.Equal(new GtkColor(0x22, 0xaa, 0x44), scale.FillColor);
+        Assert.Equal(new GtkColor(0xff, 0x88, 0x00), scale.ThumbColor);
+    }
+
+    [Fact]
+    public void GtkColor_TruncatedRgb_ReturnsNullWithoutThrow()
+    {
+        Assert.Null(GtkColor.Parse("rgb("));
+        Assert.Null(GtkColor.Parse("rgba("));
+        Assert.Null(GtkColor.Parse("rgb()"));
+        Assert.Null(GtkColor.Parse("rgba()"));
+    }
+
+    [Fact]
+    public void ResolveDefineColors_UnresolvedChain_IsOmittedNotTransparentBlack()
+    {
+        Dictionary<string, GtkColor> defines = GtkCssTheme.ResolveDefineColors("@define-color a @missing;\n@define-color b @a;");
+        Assert.False(defines.ContainsKey("a"));
+        Assert.False(defines.ContainsKey("b"));
+    }
+
+    [Fact]
+    public void GtkSource_ParsesPangoSpaceSeparatedFontName()
+    {
+        (string? family, int? size) = GtkSource.ParseGtkFontName("Noto Sans 11");
+        Assert.Equal("Noto Sans", family);
+        Assert.Equal(11, size);
+
+        (string? kdeFamily, int? kdeSize) = GtkSource.ParseGtkFontName("Noto Sans, 10");
+        Assert.Equal("Noto Sans", kdeFamily);
+        Assert.Equal(10, kdeSize);
+    }
 }

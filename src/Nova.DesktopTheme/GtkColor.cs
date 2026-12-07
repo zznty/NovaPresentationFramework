@@ -54,9 +54,9 @@ public readonly struct GtkColor(byte r, byte g, byte b, double a = 1.0) : IEquat
                 ? named
                 : v[0] == '#'
                     ? ParseHex(v)
-                    : v.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase)
+                    : v.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) && v.EndsWith(')') && v.Length > 5
                         ? ParseRgb(v[4..^1], 1.0)
-                        : v.StartsWith("rgba(", StringComparison.OrdinalIgnoreCase)
+                        : v.StartsWith("rgba(", StringComparison.OrdinalIgnoreCase) && v.EndsWith(')') && v.Length > 6
                             ? ParseRgb(v[5..^1], double.NaN)
                             : null;
     }

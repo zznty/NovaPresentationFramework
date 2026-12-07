@@ -91,6 +91,7 @@ SERIES=(
     0067-linux-window-restore-minmax-dragmove-taskbar
     0068-linux-text-itemization-and-shaping-safety
     0069-linux-iconmetrics-and-aero2-cornerradius
+    0070-linux-systemresources-live-invalidation
 
 
 

@@ -1,12 +1,15 @@
 <ResourceDictionary
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib"
     xmlns:theme="clr-namespace:Nova.DesktopTheme.Host;assembly=Nova.DesktopTheme.Host"
     xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options">
 
     <!-- Metric fallbacks: the AdwaitaTheme bridge overwrites these from the parsed
          GTK theme (Adwaita defaults when none is installed). Templates read the
          DynamicResources so a live reload restyles in place. -->
+    <sys:Double x:Key="Adwaita.FontSize">13.333333333333334</sys:Double>
+    <FontFamily x:Key="Adwaita.FontFamily">Sans</FontFamily>
     <Thickness x:Key="Adwaita.Button.Padding">8,4,8,4</Thickness>
     <Thickness x:Key="Adwaita.Entry.Padding">8,4,8,4</Thickness>
     <Thickness x:Key="Adwaita.MenuItem.Padding">10,6,10,6</Thickness>
@@ -15,6 +18,8 @@
     <SolidColorBrush x:Key="Adwaita.Button.BackgroundActive" Color="#dedede" />
     <SolidColorBrush x:Key="Adwaita.Button.Border" Color="#c0c0c0" />
     <SolidColorBrush x:Key="Adwaita.Button.Foreground" Color="#2e3436" />
+    <SolidColorBrush x:Key="Adwaita.Text.Foreground" Color="#2e3436" />
+    <SolidColorBrush x:Key="Adwaita.Scale.Trough" Color="#d5d5d5" />
     <SolidColorBrush x:Key="Adwaita.Accent.Background" Color="#3584e4" />
     <SolidColorBrush x:Key="Adwaita.Accent.Foreground" Color="#ffffff" />
     <SolidColorBrush x:Key="Adwaita.Entry.Background" Color="#ffffff" />
@@ -27,10 +32,7 @@
         <Setter Property="Foreground" Value="{DynamicResource Adwaita.Text.Foreground}" />
     </Style>
 
-    <!-- Text inherits from its control: selected/highlighted states override
-         the foreground per-state (e.g. theme_selected_fg_color); a TextBlock
-         style setting Foreground would beat inheritance everywhere. -->
-    <Style TargetType="Control">
+    <Style x:Key="AdwaitaControlBase" TargetType="Control">
         <Setter Property="Foreground" Value="{DynamicResource Adwaita.Text.Foreground}" />
     </Style>
 

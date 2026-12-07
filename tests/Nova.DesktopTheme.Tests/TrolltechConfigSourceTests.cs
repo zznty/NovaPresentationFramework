@@ -71,4 +71,12 @@ public sealed class TrolltechConfigSourceTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void Load_Qt5FontWeight_MapsToOpenTypeScale()
+    {
+        Assert.Equal(400, TrolltechConfigSource.MapQt5WeightToOpenType(50));
+        Assert.Equal(700, TrolltechConfigSource.MapQt5WeightToOpenType(75));
+        Assert.Equal(100, TrolltechConfigSource.MapQt5WeightToOpenType(12));
+    }
 }
