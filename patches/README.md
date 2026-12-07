@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0068-linux-text-itemization-and-shaping-safety.patch` — Implement bidi/script run itemization, bounds-safe GetGlyphPlacements, .notdef-safe clusterMap, and expanded script detection.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs`, generated against the intermediate state after 0067-linux-window-restore-minmax-dragmove-taskbar.
+
 - `0067-linux-window-restore-minmax-dragmove-taskbar.patch` — Wire Linux RestoreBounds, MinMax, DragMove, and skip hidden-owner Vulkan window for ShowInTaskbar=false.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs`, generated against the intermediate state after 0066-linux-mouse-deactivate-dnd-coords.

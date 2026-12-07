@@ -96,6 +96,7 @@ SERIES=(
     0065-linux-app-activation
     0066-linux-mouse-deactivate-dnd-coords
     0067-linux-window-restore-minmax-dragmove-taskbar
+    0068-linux-text-itemization-and-shaping-safety
 )
 
 # The full 16-directory sparse cone (patches/README.md "Fresh worktree setup").

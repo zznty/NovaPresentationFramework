@@ -1,0 +1,469 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+index 17a1e4d..134e6d6 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/Text/TextInterface/NovaFontTypes.cs
+@@ -906,9 +906,17 @@
+ 
+         internal bool HasCombiningMark { get; init; }
+ 
++        internal string ScriptTag { get; init; } = "Latn";
++
++        internal bool IsRightToLeft { get; init; }
++
+         internal bool CanShapeTogether(ItemProps other)
+         {
+-            return other is not null;
++            return other is not null
++                && IsLatin == other.IsLatin
++                && IsIndic == other.IsIndic
++                && IsRightToLeft == other.IsRightToLeft
++                && string.Equals(ScriptTag, other.ScriptTag, StringComparison.Ordinal);
+         }
+ 
+         internal static ItemProps Create(
+@@ -919,7 +927,9 @@
+             bool needsCaretInfo,
+             bool hasExtendedCharacter,
+             bool isIndic,
+-            bool isLatin)
++            bool isLatin,
++            string scriptTag = "Latn",
++            bool isRightToLeft = false)
+         {
+             _ = scriptAnalysis;
+             _ = numberSubstitution;
+@@ -930,7 +940,9 @@
+                 NeedsCaretInfo = needsCaretInfo,
+                 HasExtendedCharacter = hasExtendedCharacter,
+                 IsIndic = isIndic,
+-                IsLatin = isLatin
++                IsLatin = isLatin,
++                ScriptTag = string.IsNullOrEmpty(scriptTag) ? "Latn" : scriptTag,
++                IsRightToLeft = isRightToLeft
+             };
+         }
+     }
+@@ -966,10 +978,8 @@
+             GetNumberSubstitutionList pfnGetNumberSubstitutionList,
+             CreateTextAnalysisSource pfnCreateTextAnalysisSource)
+         {
+-            _ = text;
+             _ = culture;
+             _ = pDWriteFactory;
+-            _ = isRightToLeftParagraph;
+             _ = ignoreUserOverride;
+             _ = numberSubstitutionMethod;
+             _ = classificationUtility;
+@@ -977,12 +987,117 @@
+             _ = pfnGetScriptAnalysisList;
+             _ = pfnGetNumberSubstitutionList;
+             _ = pfnCreateTextAnalysisSource;
+-            return
+-            [
+-                new Span(
+-                    ItemProps.Create(null, null, numberCulture, false, false, false, false, true),
+-                    (int)length)
+-            ];
++
++            if (length == 0 || text == null)
++            {
++                return
++                [
++                    new Span(
++                        ItemProps.Create(null, null, numberCulture, false, false, false, false, !isRightToLeftParagraph, isRightToLeftParagraph ? "Arab" : "Latn", isRightToLeftParagraph),
++                        0)
++                ];
++            }
++
++            int total = (int)length;
++            var spans = new List<Span>();
++            string defaultScript = isRightToLeftParagraph ? "Arab" : "Latn";
++
++            // Determine initial run script by peeking ahead to the first strong-script codepoint if leading chars are neutral.
++            string currentScript = null;
++            bool currentRtl = isRightToLeftParagraph;
++            bool currentIndic = false;
++            int runStart = 0;
++            bool hasCombining = false;
++            bool hasExtended = false;
++
++            int i = 0;
++            while (i < total)
++            {
++                int cp;
++                int charLen;
++                char ch = text[i];
++                if (char.IsHighSurrogate(ch) && i + 1 < total && char.IsLowSurrogate(text[i + 1]))
++                {
++                    cp = char.ConvertToUtf32(ch, text[i + 1]);
++                    charLen = 2;
++                }
++                else
++                {
++                    cp = ch;
++                    charLen = 1;
++                }
++
++                string charScript = ClassifyStrongScript(cp, out bool charRtl, out bool charIndic);
++                UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(cp);
++                bool isCombining = cat is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
++
++                if (charScript is not null)
++                {
++                    if (currentScript is null)
++                    {
++                        currentScript = charScript;
++                        currentRtl = charRtl;
++                        currentIndic = charIndic;
++                    }
++                    else if (!string.Equals(charScript, currentScript, StringComparison.Ordinal) || charRtl != currentRtl)
++                    {
++                        // Flush previous run [runStart..i).
++                        spans.Add(new Span(
++                            ItemProps.Create(
++                                null,
++                                null,
++                                numberCulture,
++                                hasCombining,
++                                needsCaretInfo: currentIndic || hasCombining,
++                                hasExtended,
++                                currentIndic,
++                                isLatin: string.Equals(currentScript, "Latn", StringComparison.Ordinal),
++                                scriptTag: currentScript,
++                                isRightToLeft: currentRtl),
++                            i - runStart));
++
++                        runStart = i;
++                        currentScript = charScript;
++                        currentRtl = charRtl;
++                        currentIndic = charIndic;
++                        hasCombining = false;
++                        hasExtended = false;
++                    }
++                }
++
++                if (isCombining)
++                {
++                    hasCombining = true;
++                }
++
++                if (charLen == 2)
++                {
++                    hasExtended = true;
++                }
++
++                i += charLen;
++            }
++
++            if (runStart < total)
++            {
++                string finalScript = currentScript ?? defaultScript;
++                bool finalRtl = currentScript is not null ? currentRtl : isRightToLeftParagraph;
++                spans.Add(new Span(
++                    ItemProps.Create(
++                        null,
++                        null,
++                        numberCulture,
++                        hasCombining,
++                        needsCaretInfo: currentIndic || hasCombining,
++                        hasExtended,
++                        currentIndic,
++                        isLatin: string.Equals(finalScript, "Latn", StringComparison.Ordinal),
++                        scriptTag: finalScript,
++                        isRightToLeft: finalRtl),
++                    total - runStart));
++            }
++
++            return spans;
+         }
+ 
+         internal unsafe void GetGlyphsAndTheirPlacements(
+@@ -1013,6 +1128,7 @@
+                 cultureInfo,
+                 fontEmSize,
+                 scalingFactor,
++                itemProps,
+                 out clusterMap,
+                 out glyphIndices,
+                 out glyphAdvances,
+@@ -1023,7 +1139,6 @@
+             _ = featureRangeLengths;
+             _ = pixelsPerDip;
+             _ = textFormattingMode;
+-            _ = itemProps;
+         }
+ 
+         internal unsafe void GetGlyphs(
+@@ -1051,7 +1166,6 @@
+             _ = features;
+             _ = featureRangeLengths;
+             _ = textFormattingMode;
+-            _ = itemProps;
+             Shape(
+                 textString,
+                 textLength,
+@@ -1060,6 +1174,7 @@
+                 cultureInfo,
+                 fontEmSize: 16,
+                 scalingFactor: 1,
++                itemProps,
+                 out ushort[] clusters,
+                 out ushort[] glyphs,
+                 out _,
+@@ -1120,12 +1235,10 @@
+             _ = textProps;
+             _ = glyphIndices;
+             _ = glyphProps;
+-            _ = glyphCount;
+             _ = isSideways;
+             _ = features;
+             _ = featureRangeLengths;
+             _ = textFormattingMode;
+-            _ = itemProps;
+             _ = pixelsPerDip;
+             Shape(
+                 textString,
+@@ -1135,68 +1248,142 @@
+                 cultureInfo,
+                 fontEmSize,
+                 scalingFactor,
++                itemProps,
+                 out _,
+                 out _,
+                 out int[] advances,
+-                out glyphOffsets);
+-            for (int i = 0; i < advances.Length; i++)
++                out GlyphOffset[] shapedOffsets);
++
++            int targetCount = (int)glyphCount;
++            int copyCount = Math.Min(advances.Length, targetCount);
++            for (int i = 0; i < copyCount; i++)
+             {
+                 glyphAdvances[i] = advances[i];
+             }
++
++            for (int i = copyCount; i < targetCount; i++)
++            {
++                glyphAdvances[i] = 0;
++            }
++
++            if (shapedOffsets.Length == targetCount)
++            {
++                glyphOffsets = shapedOffsets;
++            }
++            else
++            {
++                glyphOffsets = new GlyphOffset[targetCount];
++                int offsetCopy = Math.Min(shapedOffsets.Length, targetCount);
++                Array.Copy(shapedOffsets, glyphOffsets, offsetCopy);
++            }
+         }
+ 
+-        private static string DetectScriptTag(string text)
++        private static string ClassifyStrongScript(int cp, out bool isRtl, out bool isIndic)
+         {
+-            foreach (char ch in text)
++            isRtl = false;
++            isIndic = false;
++
++            if (cp is (>= 0x0600 and <= 0x06FF) or (>= 0x0750 and <= 0x077F) or (>= 0x0870 and <= 0x08FF)
++                or (>= 0xFB50 and <= 0xFDFF) or (>= 0xFE70 and <= 0xFEFF) or (>= 0x1EE00 and <= 0x1EEFF))
+             {
+-                if (ch is >= '\u0600' and <= '\u06FF' or >= '\u0750' and <= '\u077F' or >= '\uFB50' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFF')
+-                {
+-                    return "Arab";
+-                }
++                isRtl = true;
++                return "Arab";
++            }
+ 
+-                if (ch is >= '\u0590' and <= '\u05FF')
+-                {
+-                    return "Hebr";
+-                }
++            if (cp is (>= 0x0590 and <= 0x05FF) or (>= 0xFB1D and <= 0xFB4F))
++            {
++                isRtl = true;
++                return "Hebr";
++            }
+ 
+-                if (ch is >= '\u0400' and <= '\u04FF' or >= '\u0500' and <= '\u052F')
+-                {
+-                    return "Cyrl";
+-                }
++            if (cp is >= 0x0700 and <= 0x074F)
++            {
++                isRtl = true;
++                return "Syrc";
++            }
+ 
+-                if (ch is >= '\u0370' and <= '\u03FF')
+-                {
+-                    return "Grek";
+-                }
++            if (cp is >= 0x0780 and <= 0x07BF)
++            {
++                isRtl = true;
++                return "Thaa";
++            }
+ 
+-                if (ch is >= '\u0900' and <= '\u097F')
+-                {
+-                    return "Deva";
+-                }
++            if (cp is >= 0x07C0 and <= 0x07FF)
++            {
++                isRtl = true;
++                return "Nkoo";
++            }
+ 
+-                if (ch is >= '\u0E00' and <= '\u0E7F')
+-                {
+-                    return "Thai";
+-                }
++            if (cp is (>= 0x0400 and <= 0x052F) or (>= 0x2DE0 and <= 0x2DFF) or (>= 0xA640 and <= 0xA69F))
++            {
++                return "Cyrl";
++            }
+ 
+-                if (ch is >= '\u3040' and <= '\u309F')
+-                {
+-                    return "Hira";
+-                }
++            if (cp is (>= 0x0370 and <= 0x03FF) or (>= 0x1F00 and <= 0x1FFF))
++            {
++                return "Grek";
++            }
++
++            if (cp is >= 0x0530 and <= 0x058F)
++            {
++                return "Armn";
++            }
++
++            if (cp is >= 0x10A0 and <= 0x10FF)
++            {
++                return "Geor";
++            }
++
++            if (cp is >= 0x0900 and <= 0x097F) { isIndic = true; return "Deva"; }
++            if (cp is >= 0x0980 and <= 0x09FF) { isIndic = true; return "Beng"; }
++            if (cp is >= 0x0A00 and <= 0x0A7F) { isIndic = true; return "Guru"; }
++            if (cp is >= 0x0A80 and <= 0x0AFF) { isIndic = true; return "Gujr"; }
++            if (cp is >= 0x0B00 and <= 0x0B7F) { isIndic = true; return "Orya"; }
++            if (cp is >= 0x0B80 and <= 0x0BFF) { isIndic = true; return "Taml"; }
++            if (cp is >= 0x0C00 and <= 0x0C7F) { isIndic = true; return "Telu"; }
++            if (cp is >= 0x0C80 and <= 0x0CFF) { isIndic = true; return "Knda"; }
++            if (cp is >= 0x0D00 and <= 0x0D7F) { isIndic = true; return "Mlym"; }
++            if (cp is >= 0x0D80 and <= 0x0DFF) { isIndic = true; return "Sinh"; }
++
++            if (cp is >= 0x0E00 and <= 0x0E7F) return "Thai";
++            if (cp is >= 0x0E80 and <= 0x0EFF) return "Laoo";
++            if (cp is >= 0x0F00 and <= 0x0FFF) return "Tibt";
++            if (cp is >= 0x1000 and <= 0x109F) return "Mymr";
++            if (cp is >= 0x1200 and <= 0x137F) return "Ethi";
++            if (cp is >= 0x1780 and <= 0x17FF) return "Khmr";
++
++            if (cp is >= 0x3040 and <= 0x309F) return "Hira";
++            if (cp is (>= 0x30A0 and <= 0x30FF) or (>= 0xFF65 and <= 0xFF9F)) return "Kana";
++            if (cp is (>= 0xAC00 and <= 0xD7AF) or (>= 0x1100 and <= 0x11FF) or (>= 0x3130 and <= 0x318F)) return "Hang";
++            if (cp is (>= 0x4E00 and <= 0x9FFF) or (>= 0x3400 and <= 0x4DBF) or (>= 0xF900 and <= 0xFAFF) or (>= 0x20000 and <= 0x2FA1F)) return "Hani";
++
++            if (cp is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= 0x00C0 and <= 0x02AF) or (>= 0x1E00 and <= 0x1EFF))
++            {
++                return "Latn";
++            }
+ 
+-                if (ch is >= '\u30A0' and <= '\u30FF')
++            return null;
++        }
++
++        private static string DetectScriptTag(string text)
++        {
++            for (int i = 0; i < text.Length; i++)
++            {
++                int cp;
++                if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                 {
+-                    return "Kana";
++                    cp = char.ConvertToUtf32(text[i], text[i + 1]);
++                    i++;
+                 }
+-
+-                if (ch is >= '\uAC00' and <= '\uD7AF' or >= '\u1100' and <= '\u11FF')
++                else
+                 {
+-                    return "Hang";
++                    cp = text[i];
+                 }
+ 
+-                if (ch is >= '\u4E00' and <= '\u9FFF' or >= '\u3400' and <= '\u4DBF')
++                string script = ClassifyStrongScript(cp, out _, out _);
++                if (script is not null)
+                 {
+-                    return "Hani";
++                    return script;
+                 }
+             }
+ 
+@@ -1211,6 +1398,7 @@
+             CultureInfo cultureInfo,
+             double fontEmSize,
+             double scalingFactor,
++            ItemProps itemProps,
+             out ushort[] clusterMap,
+             out ushort[] glyphIndices,
+             out int[] glyphAdvances,
+@@ -1219,16 +1407,20 @@
+             var text = new string(textString, 0, (int)textLength);
+             FontFace face = font.GetFontFace();
+             Nova.FreeType.FontFace native = face.Native;
+-            native.SetPixelSize(fontEmSize > 0 ? fontEmSize : 16);
++            double emSize = fontEmSize > 0 ? fontEmSize : 16;
+             using var shaper = new HarfBuzzShaper(native);
+             string language = cultureInfo?.TwoLetterISOLanguageName ?? "en";
+-            string script = DetectScriptTag(text);
+-            var options = new ShapeOptions(language, script, isRightToLeft);
++            string script = itemProps is not null && !string.IsNullOrEmpty(itemProps.ScriptTag)
++                ? itemProps.ScriptTag
++                : DetectScriptTag(text);
++            bool effectiveRtl = isRightToLeft || (itemProps?.IsRightToLeft == true);
++            var options = new ShapeOptions(language, script, effectiveRtl);
+             Span<ShapedGlyph> shaped = text.Length <= 1024
+                 ? stackalloc ShapedGlyph[1024]
+                 : new ShapedGlyph[text.Length * 2];
+-            int count = shaper.Shape(text, options, shaped);
++            int count = shaper.Shape(text, emSize, options, shaped);
+             clusterMap = new ushort[text.Length];
++            bool[] hasCluster = new bool[text.Length];
+             glyphIndices = new ushort[count];
+             glyphAdvances = new int[count];
+             glyphOffsets = new GlyphOffset[count];
+@@ -1244,22 +1436,23 @@
+                     dv = (int)Math.Round(item.Offset.Y * scale)
+                 };
+                 int cluster = (int)Math.Min(item.Cluster, (uint)Math.Max(0, text.Length - 1));
+-                if (cluster < clusterMap.Length)
++                if (cluster < clusterMap.Length && (!hasCluster[cluster] || i < clusterMap[cluster]))
+                 {
+                     clusterMap[cluster] = (ushort)i;
++                    hasCluster[cluster] = true;
+                 }
+             }
+ 
+             ushort last = 0;
+             for (int i = 0; i < clusterMap.Length; i++)
+             {
+-                if (i > 0 && clusterMap[i] == 0 && last != 0)
++                if (hasCluster[i])
+                 {
+-                    clusterMap[i] = last;
++                    last = clusterMap[i];
+                 }
+-                else if (clusterMap[i] != 0 || i == 0)
++                else
+                 {
+-                    last = clusterMap[i];
++                    clusterMap[i] = last;
+                 }
+             }
+         }
