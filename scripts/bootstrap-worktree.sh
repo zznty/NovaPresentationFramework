@@ -93,6 +93,7 @@ SERIES=(
     0062-linux-hunspell-speller
     0063-linux-accent-color
     0064-linux-window-topmost-modal
+    0065-linux-app-activation
 )
 
 # The full 16-directory sparse cone (patches/README.md "Fresh worktree setup").

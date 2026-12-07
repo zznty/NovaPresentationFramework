@@ -1,0 +1,40 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs
+index 4a50925..f8b28bd 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs
+@@ -1633,6 +1633,12 @@
+                 // browser scenario and thus we never create this hwndsource.
+                 _parkingHwnd?.Dispose();
+ 
++                if (_linuxAppActivationHandler != null)
++                {
++                    Nova.SdlSource.SdlPresentationSource.AppActivationChanged -= _linuxAppActivationHandler;
++                    _linuxAppActivationHandler = null;
++                }
++
+                 _events?.Dispose();
+ 
+                 PreloadedPackages.Clear();
+@@ -2057,6 +2063,12 @@
+             // fail on the user32 CreateWindowEx P/Invoke).
+             if (!OperatingSystem.IsWindows())
+             {
++                if (_linuxAppActivationHandler == null)
++                {
++                    _linuxAppActivationHandler = (_, args) => WmActivateApp(args.IsActivated ? 1 : 0);
++                    Nova.SdlSource.SdlPresentationSource.AppActivationChanged += _linuxAppActivationHandler;
++                }
++
+                 return;
+             }
+ 
+@@ -2459,7 +2471,8 @@
+ 
+         private ShutdownMode                _shutdownMode = ShutdownMode.OnLastWindowClose;
+ 
+-        private HwndWrapper                 _parkingHwnd;
++        private HwndWrapper                                                     _parkingHwnd;
++        private EventHandler<Nova.SdlSource.AppActivationEventArgs>             _linuxAppActivationHandler;
+ 
+         private HwndWrapperHook             _appFilterHook;
+ 

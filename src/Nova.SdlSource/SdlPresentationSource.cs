@@ -40,8 +40,15 @@ public enum ChromeHitTestRegion
 [PublicAPI]
 public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMouseInputProvider, IKeyboardInputProvider
 {
+    private const int WM_ACTIVATE = 0x0006;
     private const int WM_ACTIVATEAPP = 0x001C;
     private const int SdlKeyEscape = 27;
+
+    /// <summary>
+    /// Raised when process-wide application activation changes (mirroring Win32
+    /// <c>WM_ACTIVATEAPP</c> delivered to <c>Application</c>'s parking window on Windows).
+    /// </summary>
+    public static event EventHandler<AppActivationEventArgs>? AppActivationChanged;
 
     private SizeToContent StoredSizeToContent { get; set; } = SizeToContent.Manual;
 
@@ -303,19 +310,26 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     /// </summary>
     public IntPtr DispatchMessageHook(int message, IntPtr wParam, IntPtr lParam)
     {
+        return DispatchMessageHookCore(message, wParam, lParam, out _);
+    }
+
+    internal IntPtr DispatchMessageHookCore(int message, IntPtr wParam, IntPtr lParam, out bool handled)
+    {
         IntPtr result = IntPtr.Zero;
+        handled = false;
         HwndSourceHook[] snapshot = [.. _hooks];
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
-            bool handled = false;
-            IntPtr hookResult = snapshot[i](Handle, message, wParam, lParam, ref handled);
+            bool hookHandled = false;
+            IntPtr hookResult = snapshot[i](Handle, message, wParam, lParam, ref hookHandled);
             if (hookResult != IntPtr.Zero)
             {
                 result = hookResult;
             }
 
-            if (handled)
+            if (hookHandled)
             {
+                handled = true;
                 break;
             }
         }
@@ -418,6 +432,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         // floating above the other application: hide the popup surfaces with the
         // rest of the window group (Windows stacking parity — see SetPopupsVisible).
         SetPopupsVisible(false);
+        AppActivationChanged?.Invoke(null, new AppActivationEventArgs(isActivated: false));
     }
 
     private static SdlPresentationSource? FirstLiveSource()
@@ -426,7 +441,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         {
             foreach (SdlPresentationSource source in s_sourcesByWindow.Values)
             {
-                if (!source.DisposedFlag)
+                if (!source.DisposedFlag && !source.IsClosing)
                 {
                     return source;
                 }
@@ -499,13 +514,17 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             {
                 source.Dispatch(ev);
 
-                // A window close request disposes the frame inside Dispatch.
-                if (source.IsClosing)
+                // If dispatching closed/disposed this source, switch to any remaining
+                // live source so queued events for other windows continue pumping.
+                if (source.DisposedFlag || source.IsClosing)
                 {
-                    break;
+                    source = FirstLiveSource();
+                    if (source is null)
+                    {
+                        break;
+                    }
                 }
-
-                if (source.CompositionTarget.RootVisual is System.Windows.UIElement root)
+                else if (source.CompositionTarget.RootVisual is System.Windows.UIElement root)
                 {
                     root.UpdateLayout();
                 }
@@ -940,28 +959,50 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         {
             case SdlEventKind.WindowFocusGained:
                 IsActive = true;
+                _ = DispatchMessageHook(WM_ACTIVATE, new IntPtr(1), IntPtr.Zero);
+                Report(new RawKeyboardInputReport(
+                    this,
+                    InputMode.Foreground,
+                    Environment.TickCount,
+                    RawKeyboardActions.Activate,
+                    0,
+                    isExtendedKey: false,
+                    isSystemKey: false,
+                    0,
+                    IntPtr.Zero));
                 // WM_ACTIVATEAPP is PROCESS-level activation, not per-window focus: Win32
                 // sends it when the whole application is activated/deactivated on the
                 // desktop. SDL only gives per-window focus events, so derive the transition
-                // from SDL_GetKeyboardFocus: the app is active iff SOME window of this
-                // process holds focus. Raising WM_ACTIVATEAPP(0) merely because one of our
-                // own windows lost focus to another of our windows (the main window losing
-                // focus to a just-opened ContextMenu popup) makes PopupFilterMessage close
-                // the freshly-opened menu — the menu that flickers open and shut and can
-                // never reopen. Any of our windows gaining focus cancels a pending
-                // deactivation and, on the app-inactive → app-active transition, reports
-                // activation promptly.
+                // from SDL_GetKeyboardFocus / WindowFocusGained: any of our windows gaining
+                // focus cancels a pending deactivation and, on the app-inactive → app-active
+                // transition, reports activation promptly.
                 CancelDeactivation();
-                if (!s_appActivated && Frame.Host?.HasKeyboardFocus() == true)
+                if (!s_appActivated)
                 {
                     s_appActivated = true;
                     SetPopupsVisible(true);
                     _ = DispatchMessageHook(WM_ACTIVATEAPP, new IntPtr(1), IntPtr.Zero);
+                    AppActivationChanged?.Invoke(null, new AppActivationEventArgs(isActivated: true));
                 }
 
                 break;
             case SdlEventKind.WindowFocusLost:
                 IsActive = false;
+                _ = DispatchMessageHook(WM_ACTIVATE, IntPtr.Zero, IntPtr.Zero);
+                if (Keyboard.PrimaryDevice.ActiveSource == this)
+                {
+                    Report(new RawKeyboardInputReport(
+                        this,
+                        InputMode.Foreground,
+                        Environment.TickCount,
+                        RawKeyboardActions.Deactivate,
+                        0,
+                        isExtendedKey: false,
+                        isSystemKey: false,
+                        0,
+                        IntPtr.Zero));
+                }
+
                 // See WindowFocusGained: report deactivation only when NO window of this
                 // process holds focus anymore. The check is DEBOUNCED, not synchronous:
                 // on a real compositor the focus hand-off between two windows of the same
@@ -1139,21 +1180,29 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                     {
                         if (!recipient.DisposedFlag)
                         {
-                            _ = recipient.DispatchMessageHook(0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
-                            recipient.Frame.RequestClose();
+                            _ = recipient.DispatchMessageHookCore(0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero, out bool canceled);
+                            if (!canceled && !recipient.DisposedFlag)
+                            {
+                                recipient.Frame.RequestClose();
+                            }
                         }
                     }
 
                     break;
                 }
             case SdlEventKind.WindowCloseRequested:
-                // Reached when another source's pump consumed this window's close-requested
-                // and routed it here; the owning frame must be marked closing either way.
-                // Also route WM_CLOSE through the WPF window's hook chain (Window.WmClose →
-                // Closing/Closed), so clicking the SDL close button actually closes the window.
-                _ = DispatchMessageHook(0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
-                Frame.RequestClose();
-                break;
+                {
+                    // Route WM_CLOSE through the WPF window's hook chain (Window.WmClose ->
+                    // Closing/Closed). WmClose returns handled=true when Closing sets e.Cancel=true,
+                    // in which case the window stays open and the frame must NOT be marked closing.
+                    _ = DispatchMessageHookCore(0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero, out bool canceled);
+                    if (!canceled && !DisposedFlag)
+                    {
+                        Frame.RequestClose();
+                    }
+
+                    break;
+                }
             case SdlEventKind.WindowMaximized:
                 // WM_SIZE wParam = SIZE_MAXIMIZED (2): Window.WmSizeChanged raises StateChanged
                 // and tracks IsMaximized, so the WPF window state follows the WM's maximize.
@@ -1904,6 +1953,13 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             _frame.Continue = false;
         }
     }
+}
+
+/// <summary>Event arguments for process-wide application activation transitions.</summary>
+[PublicAPI]
+public sealed class AppActivationEventArgs(bool isActivated) : EventArgs
+{
+    public bool IsActivated { get; } = isActivated;
 }
 
 /// <summary>Event arguments for SDL3 IME composition/preedit updates.</summary>

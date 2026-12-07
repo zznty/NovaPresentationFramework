@@ -129,6 +129,129 @@ public sealed partial class WindowTextBlockTests
         }
     }
 
+    [Fact]
+    public void WindowCloseRequest_CanceledInClosing_KeepsPumpAliveForSubsequentEvents()
+    {
+        var window = new Window
+        {
+            Width = 200,
+            Height = 100,
+            Content = new TextBlock { Text = "cancel close" },
+        };
+        int closingCalls = 0;
+        bool cancelClose = true;
+        window.Closing += (_, e) =>
+        {
+            closingCalls++;
+            e.Cancel = cancelClose;
+        };
+
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+            while (source.TryPump(out _))
+            {
+            }
+
+            PushCloseRequest(source);
+            while (source.TryPump(out SdlEvent ev))
+            {
+                source.Dispatch(ev);
+            }
+
+            Assert.Equal(1, closingCalls);
+            Assert.False(source.IsDisposed);
+            Assert.False(source.IsClosing);
+
+            // Push a subsequent event: pump must still deliver it instead of idling dead.
+            int mouseUps = 0;
+            window.MouseLeftButtonUp += (_, _) => mouseUps++;
+            PushMouseUp(source, 50, 50);
+            while (source.TryPump(out SdlEvent ev))
+            {
+                source.Dispatch(ev);
+            }
+
+            Assert.Equal(1, mouseUps);
+        }
+        finally
+        {
+            cancelClose = false;
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void Window_FocusGainedAndLost_ToggleIsActiveEventsAndKeyboardActiveSource()
+    {
+        var window = new Window
+        {
+            Width = 200,
+            Height = 100,
+            Content = new TextBlock { Text = "activate me" },
+        };
+        int activated = 0;
+        int deactivated = 0;
+        window.Activated += (_, _) => activated++;
+        window.Deactivated += (_, _) => deactivated++;
+
+        window.Show();
+        try
+        {
+            var source = Assert.IsType<SdlPresentationSource>(PresentationSource.FromVisual(window));
+
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.WindowFocusGained,
+                new WindowHandle(source.Handle),
+                default,
+                Nova.Geometry.Vector.Zero,
+                Nova.Sdl.MouseButton.None,
+                0,
+                null));
+
+            Assert.True(window.IsActive);
+            Assert.Equal(1, activated);
+            Assert.Same(source, System.Windows.Input.Keyboard.PrimaryDevice.ActiveSource);
+
+            source.Dispatch(new SdlEvent(
+                SdlEventKind.WindowFocusLost,
+                new WindowHandle(source.Handle),
+                default,
+                Nova.Geometry.Vector.Zero,
+                Nova.Sdl.MouseButton.None,
+                0,
+                null));
+
+            Assert.False(window.IsActive);
+            Assert.Equal(1, deactivated);
+            Assert.Null(System.Windows.Input.Keyboard.PrimaryDevice.ActiveSource);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static unsafe void PushMouseUp(SdlPresentationSource source, float x, float y)
+    {
+        var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)source.Handle);
+        var up = new Silk.NET.SDL.Event
+        {
+            Button = new Silk.NET.SDL.MouseButtonEvent
+            {
+                Type = Silk.NET.SDL.EventType.MouseButtonUp,
+                Timestamp = 0,
+                WindowID = SdlApi.GetWindowID(sdlWindow),
+                Button = 1,
+                X = x,
+                Y = y,
+            },
+        };
+
+        Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref up)));
+    }
+
     private static unsafe void PushCloseRequest(SdlPresentationSource source)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)source.Handle);

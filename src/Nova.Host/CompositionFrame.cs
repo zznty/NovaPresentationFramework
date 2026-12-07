@@ -173,7 +173,19 @@ public sealed class CompositionFrame : IDisposable
     /// </summary>
     public bool Pump()
     {
-        return TryPump(out _);
+        if (!TryPump(out SdlEvent ev))
+        {
+            return false;
+        }
+
+        if (ev.Kind == SdlEventKind.Quit
+            || (ev.Kind == SdlEventKind.WindowCloseRequested && IsOwnWindow(ev.Window)))
+        {
+            Closing = true;
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -224,23 +236,6 @@ public sealed class CompositionFrame : IDisposable
 
     private bool ProcessEvent(SdlEvent ev, out SdlEvent result)
     {
-        if (ev.Kind == SdlEventKind.Quit)
-        {
-            Closing = true;
-            result = ev;
-            return true;
-        }
-
-        if (ev.Kind == SdlEventKind.WindowCloseRequested && IsOwnWindow(ev.Window))
-        {
-            // Deliver the window-manager close button to the source: it routes WM_CLOSE into the
-            // WPF window (Closing -> Close -> source dispose). Consuming it here (returning false)
-            // left the button dead and the pump idling on a frame that never closed.
-            Closing = true;
-            result = ev;
-            return true;
-        }
-
         if (ev.Kind == SdlEventKind.WindowResized && IsOwnWindow(ev.Window) && Window is not null)
         {
             PixelSize size = Window.PixelSize;
@@ -280,6 +275,8 @@ public sealed class CompositionFrame : IDisposable
         {
             return;
         }
+
+        Closing = true;
 
         // The graph may be shared with other frames (popups adopt the channel graph): its
         // per-presenter caches must not keep entries keyed by this frame's dying presenter,

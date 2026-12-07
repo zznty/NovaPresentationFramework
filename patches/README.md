@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0065-linux-app-activation.patch` — Route SdlPresentationSource.AppActivationChanged into Application.WmActivateApp on Linux.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs`, generated against the intermediate state after 0064-linux-window-topmost-modal.
+
 - `0064-linux-window-topmost-modal.patch` — Wire persistent SetAlwaysOnTop and managed modal owner disabling in Window.ShowDialog on Linux.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs`, generated against the intermediate state after 0063-linux-accent-color.
