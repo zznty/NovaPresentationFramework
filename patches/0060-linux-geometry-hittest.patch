@@ -1,5 +1,5 @@
 diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
-index bfe3700..a00d771 100644
+index bfe3700..ab81c90 100644
 --- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
 +++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/Geometry.cs
 @@ -391,9 +391,9 @@
@@ -14,21 +14,22 @@ index bfe3700..a00d771 100644
              }
  
              bool contains = false;
-@@ -449,12 +449,11 @@
+@@ -449,12 +449,9 @@
          {
              if (!OperatingSystem.IsWindows())
              {
 -                // Stroke hit-test still needs milcore. Fill uses a managed winding test.
-                 _ = tolerance;
+-                _ = tolerance;
++                double flatTolerance = tolerance > 0 ? tolerance : Nova.Geometry2D.MilPathFlattener.DefaultTolerance;
                  _ = type;
-                 _ = pTypes;
-                 _ = typeCount;
+-                _ = pTypes;
+-                _ = typeCount;
 -                return pen == null && PolygonFillContains(pPoints, pointCount, hitPoint, Transform);
-+                return ManagedPolygonHitTest(pPoints, pointCount, pen, hitPoint, Transform);
++                return ManagedPolygonHitTest(pPoints, pointCount, pTypes, typeCount, pen, hitPoint, Transform, flatTolerance);
              }
  
              bool contains = false;
-@@ -496,6 +495,159 @@
+@@ -496,6 +493,209 @@
              return contains;
          }
  
@@ -72,7 +73,7 @@ index bfe3700..a00d771 100644
 +            return ManagedStrokeHitTest(contours, pen, probe);
 +        }
 +
-+        private static unsafe bool ManagedPolygonHitTest(Point* points, uint pointCount, Pen pen, Point hitPoint, Transform transform)
++        private static unsafe bool ManagedPolygonHitTest(Point* points, uint pointCount, byte* types, uint typeCount, Pen pen, Point hitPoint, Transform transform, double tolerance)
 +        {
 +            if (pointCount < 2)
 +            {
@@ -92,17 +93,67 @@ index bfe3700..a00d771 100644
 +                localHit = matrix.Transform(hitPoint);
 +            }
 +
-+            var pts = new Nova.Geometry.Point[pointCount];
-+            for (uint i = 0; i < pointCount; i++)
++            Nova.Geometry2D.Contour contour;
++            if (types != null && typeCount > 0)
 +            {
-+                pts[i] = new Nova.Geometry.Point(points[i].X, points[i].Y);
++                var builder = new Nova.Geometry2D.PathBuilder();
++                builder.MoveTo(new Nova.Geometry.Point(points[0].X, points[0].Y));
++                bool isClosed = false;
++                uint ptIdx = 1;
++                for (uint t = 0; t < typeCount && ptIdx < pointCount; t++)
++                {
++                    MILCoreSegFlags flags = (MILCoreSegFlags)types[t];
++                    if (t == 0 && (flags & MILCoreSegFlags.SegClosed) != 0)
++                    {
++                        isClosed = true;
++                    }
++
++                    MILCoreSegFlags segType = flags & MILCoreSegFlags.SegTypeMask;
++                    if (segType == MILCoreSegFlags.SegTypeBezier && ptIdx + 2 < pointCount)
++                    {
++                        builder.CubicTo(
++                            new Nova.Geometry.Point(points[ptIdx].X, points[ptIdx].Y),
++                            new Nova.Geometry.Point(points[ptIdx + 1].X, points[ptIdx + 1].Y),
++                            new Nova.Geometry.Point(points[ptIdx + 2].X, points[ptIdx + 2].Y));
++                        ptIdx += 3;
++                    }
++                    else if (segType == MILCoreSegFlags.SegTypeLine)
++                    {
++                        builder.LineTo(new Nova.Geometry.Point(points[ptIdx].X, points[ptIdx].Y));
++                        ptIdx += 1;
++                    }
++                    else
++                    {
++                        builder.LineTo(new Nova.Geometry.Point(points[ptIdx].X, points[ptIdx].Y));
++                        ptIdx += 1;
++                    }
++                }
++
++                if (isClosed)
++                {
++                    builder.Close();
++                }
++
++                var flat = new List<Nova.Geometry.Point>();
++                builder.Flatten(tolerance, flat);
++                contour = new Nova.Geometry2D.Contour(isClosed: isClosed, isFilled: isClosed, flat);
++            }
++            else
++            {
++                var pts = new Nova.Geometry.Point[pointCount];
++                for (uint i = 0; i < pointCount; i++)
++                {
++                    pts[i] = new Nova.Geometry.Point(points[i].X, points[i].Y);
++                }
++
++                contour = new Nova.Geometry2D.Contour(isClosed: pointCount >= 3, isFilled: pointCount >= 3, pts);
 +            }
 +
-+            var contour = new Nova.Geometry2D.Contour(isClosed: pointCount >= 3, isFilled: pointCount >= 3, pts);
 +            var probe = new Nova.Geometry.Point(localHit.X, localHit.Y);
 +            if (pen == null)
 +            {
-+                return pointCount >= 3 && Nova.Geometry2D.PathFillContains.ContainsPath([contour], probe, Nova.Geometry2D.FillRule.EvenOdd);
++                return contour.ReadOnlySpan.Length >= 3
++                    && Nova.Geometry2D.PathFillContains.ContainsPath([contour], probe, Nova.Geometry2D.FillRule.EvenOdd);
 +            }
 +
 +            return ManagedStrokeHitTest([contour], pen, probe);

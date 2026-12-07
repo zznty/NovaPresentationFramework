@@ -361,6 +361,11 @@ public static class MilCommandParser
                         // ChildrenSize bytes of child transform handles.
                         ResourceHandle handle = ReadHandle(buffer, ref offset);
                         uint childrenSize = ReadUInt32(buffer, ref offset);
+                        if (childrenSize > (uint)(buffer.Length - offset) || (childrenSize % sizeof(uint)) != 0)
+                        {
+                            throw new MilParseException($"TransformGroup children size {childrenSize} exceeds remaining buffer ({buffer.Length - offset} bytes).");
+                        }
+
                         int childCount = checked((int)(childrenSize / sizeof(uint)));
                         var children = new ResourceHandle[childCount];
                         for (int i = 0; i < childCount; i++)
@@ -390,6 +395,11 @@ public static class MilCommandParser
                         ResourceHandle transform = ReadHandle(buffer, ref offset);
                         uint fillRule = ReadUInt32(buffer, ref offset);
                         uint childrenSize = ReadUInt32(buffer, ref offset);
+                        if (childrenSize > (uint)(buffer.Length - offset) || (childrenSize % sizeof(uint)) != 0)
+                        {
+                            throw new MilParseException($"GeometryGroup children size {childrenSize} exceeds remaining buffer ({buffer.Length - offset} bytes).");
+                        }
+
                         int childCount = checked((int)(childrenSize / sizeof(uint)));
                         var children = new ResourceHandle[childCount];
                         for (int i = 0; i < childCount; i++)

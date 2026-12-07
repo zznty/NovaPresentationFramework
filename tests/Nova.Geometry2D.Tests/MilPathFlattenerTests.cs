@@ -78,4 +78,17 @@ public sealed class MilPathFlattenerTests
         Assert.True(contours[0].IsClosed);
         Assert.False(contours[1].IsClosed);
     }
+
+    [Fact]
+    public void Flatten_ZeroFigureSize_TerminatesWithoutHang()
+    {
+        // 48-byte path header (Size = 88, FigureCount = 1) + 40-byte figure header with Size = 0.
+        byte[] bad = new byte[88];
+        BitConverter.TryWriteBytes(bad.AsSpan(4, 4), 88u);  // Size
+        BitConverter.TryWriteBytes(bad.AsSpan(8, 4), 1u);   // FigureCount
+        // Figure size at offset 48 + 4 = 52 stays 0.
+
+        IReadOnlyList<Contour> contours = MilPathFlattener.Flatten(bad);
+        Assert.Empty(contours);
+    }
 }

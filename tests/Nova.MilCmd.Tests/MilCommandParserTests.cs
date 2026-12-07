@@ -1365,6 +1365,19 @@ public sealed class MilCommandParserTests
         }
     }
 
+    [Fact]
+    public void ParseChannel_OversizedGroupChildrenSize_ThrowsMilParseException()
+    {
+        var w = new Writer();
+        w.UInt32((uint)MilCommandKind.GeometryGroup);
+        w.UInt32(1); // handle
+        w.UInt32(0); // transform
+        w.UInt32(0); // fillRule
+        w.UInt32(0xFFFF_FFFC); // bogus childrenSize
+
+        _ = Assert.Throws<MilParseException>(() => MilCommandParser.ParseChannel(w.ToArray(), new RecordingVisitor()));
+    }
+
     private sealed class Writer
     {
         private readonly List<byte> _bytes = [];

@@ -173,8 +173,7 @@ public static class Widener
 
             double dot = (inDir.X * outDir.X) + (inDir.Y * outDir.Y);
             double cosHalf = Math.Sqrt(Math.Max(0.0, (1.0 + dot) * 0.5));
-            double sinHalf = Math.Sqrt(Math.Max(0.0, (1.0 - dot) * 0.5));
-            double miterRatio = sinHalf < 1e-9 ? 1.0 : 1.0 / Math.Max(sinHalf, 1e-9);
+            double miterRatio = cosHalf < 1e-9 ? double.PositiveInfinity : 1.0 / cosHalf;
             bevel[i] = miterRatio > Math.Max(pen.MiterLimit, 1.0);
 
             double scale = Math.Max(1.0, 1.0 / Math.Max(cosHalf, 1e-3));
@@ -385,8 +384,8 @@ public static class Widener
             case PenLineJoin.Miter:
                 {
                     double dot = (inDir.X * outDir.X) + (inDir.Y * outDir.Y);
-                    double sinHalf = Math.Sqrt(Math.Max(0.0, (1.0 - dot) * 0.5));
-                    double miterRatio = sinHalf < 1e-9 ? 1.0 : 1.0 / Math.Max(sinHalf, 1e-9);
+                    double cosHalf = Math.Sqrt(Math.Max(0.0, (1.0 + dot) * 0.5));
+                    double miterRatio = cosHalf < 1e-9 ? double.PositiveInfinity : 1.0 / cosHalf;
                     if (miterRatio > Math.Max(pen.MiterLimit, 1.0))
                     {
                         // Miter limit exceeded: bevel (straight edge between the two offsets).
@@ -395,7 +394,6 @@ public static class Widener
                         break;
                     }
 
-                    double cosHalf = Math.Sqrt(Math.Max(0.0, (1.0 + dot) * 0.5));
                     Point bisector = Normalize(Add(nIn, nOut));
                     if (IsZero(bisector))
                     {
@@ -436,8 +434,8 @@ public static class Widener
             case PenLineJoin.Miter:
                 {
                     double dot = (inDir.X * outDir.X) + (inDir.Y * outDir.Y);
-                    double sinHalf = Math.Sqrt(Math.Max(0.0, (1.0 - dot) * 0.5));
-                    double miterRatio = sinHalf < 1e-9 ? 1.0 : 1.0 / Math.Max(sinHalf, 1e-9);
+                    double cosHalf = Math.Sqrt(Math.Max(0.0, (1.0 + dot) * 0.5));
+                    double miterRatio = cosHalf < 1e-9 ? double.PositiveInfinity : 1.0 / cosHalf;
                     if (miterRatio > Math.Max(pen.MiterLimit, 1.0))
                     {
                         dst.Add(rightOut);
@@ -445,7 +443,6 @@ public static class Widener
                         break;
                     }
 
-                    double cosHalf = Math.Sqrt(Math.Max(0.0, (1.0 + dot) * 0.5));
                     Point bisector = Normalize(Add(nIn, nOut));
                     if (IsZero(bisector))
                     {

@@ -40,9 +40,15 @@ public static class MilPathFlattener
             double startX = MilPathData.ReadDouble(stream, offset + MilPathData.FigureStartOffset);
             double startY = MilPathData.ReadDouble(stream, offset + MilPathData.FigureStartOffset + 8);
             uint figureSize = MilPathData.ReadUInt32(stream, offset + MilPathData.FigureSizeOffset);
+            if (figureSize < MilPathData.FigureHeaderBytes)
+            {
+                break;
+            }
+
+            int figureStart = offset;
             offset += MilPathData.FigureHeaderBytes;
 
-            int figureEnd = checked((int)Math.Min((uint)stream.Length, (uint)offset - MilPathData.FigureHeaderBytes + figureSize));
+            int figureEnd = checked((int)Math.Min((long)end, (long)figureStart + figureSize));
             bool isFilled = (figureFlags & MilPathData.FigureIsFillable) != 0;
             bool isClosed = (figureFlags & MilPathData.FigureIsClosed) != 0;
 
@@ -69,7 +75,7 @@ public static class MilPathFlattener
                     MilPathData.MilSegmentPolyLine => AppendPolyLine(stream, segmentOffset, figureEnd, builder, ref penX, ref penY),
                     MilPathData.MilSegmentPolyBezier => AppendPolyBezier(stream, segmentOffset, figureEnd, builder, ref penX, ref penY),
                     MilPathData.MilSegmentPolyQuadraticBezier => AppendPolyQuadratic(stream, segmentOffset, figureEnd, builder, ref penX, ref penY),
-                    _ => throw new InvalidOperationException($"Unknown MIL path segment type {type}."),
+                    _ => figureEnd,
                 };
             }
 

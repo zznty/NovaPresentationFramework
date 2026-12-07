@@ -149,4 +149,19 @@ public sealed class WidenerTests
             0);
         Assert.Equal(4, closed.Count);
     }
+
+    [Fact]
+    public void WidenOpen_HairpinBevelsAndGentleCornerMiters()
+    {
+        var pen = new PenStyle(2, PenLineJoin.Miter, PenLineCap.Flat, PenLineCap.Flat, miterLimit: 10);
+
+        // Sharp hairpin (~5.7 deg interior angle -> miterRatio ~ 20 > 10): must bevel, no needle past ~11.
+        Contour hairpin = Widener.WidenOpen([new Point(0, 0), new Point(10, 0), new Point(0, 1)], pen);
+        Rect hairpinBounds = hairpin.Bounds();
+        Assert.True(hairpinBounds.Right <= 11.5, $"hairpin should bevel, got right={hairpinBounds.Right}");
+
+        // Nearly straight bend (~179 deg interior angle -> miterRatio ~ 1.0 <= 10): must miter (1 vertex per side, 6 total).
+        Contour gentle = Widener.WidenOpen([new Point(0, 0), new Point(10, 0), new Point(20, 0.2)], pen);
+        Assert.Equal(6, gentle.ReadOnlySpan.Length);
+    }
 }

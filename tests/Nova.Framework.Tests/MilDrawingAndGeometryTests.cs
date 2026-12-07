@@ -152,6 +152,12 @@ public sealed partial class WindowTextBlockTests
         // Corner (22, 22) is inside circle's bounding box [20..80] but OUTSIDE the circle!
         Assert.False(circle.FillContains(new Point(22, 22)));
 
+        // Large ellipse: (740, 740) is inside the cubic Bezier control polygon (~776,776)
+        // but outside the true circle (r = 1000, diagonal = 707.1).
+        var largeCircle = new EllipseGeometry(new Point(0, 0), 1000, 1000);
+        Assert.False(largeCircle.FillContains(new Point(740, 740)));
+        Assert.True(largeCircle.FillContains(new Point(700, 700)));
+
         // StrokeContains: on the circumference (80, 50) -> true; at center (50, 50) -> false.
         var pen = new Pen(Brushes.Black, 6);
         Assert.True(circle.StrokeContains(pen, new Point(80, 50)));
