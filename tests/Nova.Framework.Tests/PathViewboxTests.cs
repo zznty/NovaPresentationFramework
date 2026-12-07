@@ -335,8 +335,6 @@ public sealed partial class WindowTextBlockTests
             // The button fill #B3FFFFFF over the light window surface must produce a
             // large near-white region; a missing fill leaves the interior transparent.
             Assert.True(nearWhite > 500, $"button fill must render near-white pixels, got {nearWhite}");
-            File.WriteAllBytes("/tmp/fluent_button.rgba", source.ReadbackRgba().ToArray());
-            File.WriteAllText("/tmp/fluent_button.size", $"{w} {h}");
 
             // The Fluent button border is a 1px gradient stroke around the button rect whose
             // RelativeTransform puts the darker stop on the BOTTOM edge (the Windows look —

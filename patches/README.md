@@ -22,7 +22,7 @@ whole UI renders nothing at runtime.
 
 ```sh
 scripts/bootstrap-worktree.sh            # submodule + cone + aliases + patches + build
-scripts/bootstrap-worktree.sh --tests    # ... + all 19 test suites (sequential)
+scripts/bootstrap-worktree.sh --tests    # ... + all 22 test suites (sequential)
 scripts/bootstrap-worktree.sh --harness  # ... + `harness all` + `feat all`
 ```
 
@@ -30,88 +30,22 @@ The script is idempotent (safe to re-run), fail-loud, and finishes by
 running `patches/verify-series.sh` and printing the MATCH count. It never
 initializes/updates an already-initialized submodule, never forces patches
 onto a dirty tree, and builds in the correct dependency order
-(SdlSource → PresentationFramework → Classic → PresentationUI → samples).
+(SdlSource → PresentationFramework → Classic → Aero2 → Fluent → PresentationUI → Ribbon → samples).
 If it errors, the message names the fix; do not improvise past it.
 
-Manual equivalent (only when the script is unavailable — every step is
-required, in this order):
+Manual equivalent (only when the script is unavailable — read the canonical
+`CONE`, `ALIASES`, `SERIES`, and `BUILD_ORDER` arrays from
+`scripts/bootstrap-worktree.sh` / `patches/verify-series.sh` instead of
+hand-typing a stale subset):
 
 ```sh
-# 1. Submodule at the pin (below). Fresh worktree only: never run
-#    `git submodule update`/`checkout`/`reset`/`clean`/`stash` against an
-#    already-initialized submodule — its dirty working tree IS the applied
-#    patch series.
-git submodule update --init third_party/dotnet-wpf
-cd third_party/dotnet-wpf
-git sparse-checkout init --cone
-git sparse-checkout set \
-  eng/WpfArcadeSdk \
-  src/Microsoft.DotNet.Wpf/cycle-breakers \
-  src/Microsoft.DotNet.Wpf/src/Common \
-  src/Microsoft.DotNet.Wpf/src/PresentationCore \
-  src/Microsoft.DotNet.Wpf/src/PresentationFramework \
-  src/Microsoft.DotNet.Wpf/src/PresentationUI \
-  src/Microsoft.DotNet.Wpf/src/ReachFramework \
-  src/Microsoft.DotNet.Wpf/src/Shared \
-  src/Microsoft.DotNet.Wpf/src/System.Printing \
-  src/Microsoft.DotNet.Wpf/src/System.Windows.Input.Manipulations \
-  src/Microsoft.DotNet.Wpf/src/System.Windows.Primitives \
-  src/Microsoft.DotNet.Wpf/src/System.Xaml \
-  src/Microsoft.DotNet.Wpf/src/Themes \
-  src/Microsoft.DotNet.Wpf/src/UIAutomation \
-  src/Microsoft.DotNet.Wpf/src/WindowsBase
-git checkout 1346571efc19a83a90edf3abe9059d18f8412cdb
-cd ../..
-# The cone must EXCLUDE PresentationBuildTasks: its presence (a full
-# checkout, or a partial cone) breaks the impl build with NETSDK1004 on
-# PresentationBuildTasks.csproj (net6.0). Verify the exclusion, not just
-# the 15 inclusions — a fresh `submodule update` checks out everything.
-
-# 2. The 9 case-alias symlinks (ALL of them; a partial set fails with
-#    CS2001 "source file could not be found"). `target` is the on-disk
-#    dir, `link` is the differently-cased alias the csprojs reference.
-ln -sfn internal   third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/Internal
-ln -sfn MS         third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Shared/ms
-ln -sfn Internal   third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Shared/MS/internal
-ln -sfn Generated  third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Shared/MS/Internal/generated
-ln -sfn InterOp    third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Interop
-ln -sfn documents  third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/Documents
-ln -sfn Windows    third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/windows
-ln -sfn manager    third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/ReachFramework/Serialization/Manager
-ln -sfn Packaging  third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/ReachFramework/packaging
-
-# 3. Apply the FULL series, in order, straight (no --3way, no fuzz).
-P=patches
-git -C third_party/dotnet-wpf apply $P/0001-duce-nests-forwarder-ivt.patch
-git -C third_party/dotnet-wpf apply $P/0002-window-sdlsource.patch
-git -C third_party/dotnet-wpf apply $P/0003-linux-managed-restore.patch
-git -C third_party/dotnet-wpf apply $P/0004-forwarder-stubs.patch
-git -C third_party/dotnet-wpf apply $P/0005-linux-host-traps.patch
-git -C third_party/dotnet-wpf apply $P/0006-linux-classic-theme.patch
-git -C third_party/dotnet-wpf apply $P/0007-linux-line-services.patch
-git -C third_party/dotnet-wpf apply $P/0008-window-hwnd-off-show.patch
-git -C third_party/dotnet-wpf apply $P/0009-popup-sdlsource.patch
-git -C third_party/dotnet-wpf apply $P/0010-extended-assembly-info-incremental.patch
-git -C third_party/dotnet-wpf apply $P/0011-xaml-access-level-linux-guard.patch
-git -C third_party/dotnet-wpf apply $P/0012-linux-dispatcher-run.patch
-git -C third_party/dotnet-wpf apply $P/0013-textedit-dragselect-guard.patch
-git -C third_party/dotnet-wpf apply $P/0014-linux-pts.patch
-git -C third_party/dotnet-wpf apply $P/0015-linux-imaging.patch
-git -C third_party/dotnet-wpf apply $P/0016-desktop-theme-ivt.patch
-git -C third_party/dotnet-wpf apply $P/0017-linux-multitarget-net10.patch
-
-# 4. Verify the series composes (must print MATCH=86 DIFFER=0, exit 0).
-./patches/verify-series.sh
-
-# 5. Build in dependency order. SdlSource pulls every Nova.* + Core +
-#    WindowsBase; PresentationFramework pulls the rest of the impl set via
-#    cycle-breakers; Classic and PresentationUI are NOT transitive
-#    dependencies — build them explicitly BEFORE any consumer.
-dotnet build src/Nova.SdlSource/Nova.SdlSource.csproj -c Debug
-dotnet build third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj -c Debug
-dotnet build third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Themes/PresentationFramework.Classic/PresentationFramework.Classic.csproj -c Debug
-dotnet build third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationUI/PresentationUI.csproj -c Debug
-dotnet build samples/ControlProbeHarness/ControlProbeHarness.csproj -c Debug
+# 1. Submodule at the pin, 16-directory sparse cone (including
+#    System.Windows.Controls.Ribbon, excluding PresentationBuildTasks).
+# 2. The 9 case-alias symlinks (see scripts/bootstrap-worktree.sh ALIASES).
+# 3. Apply every patch listed in patches/verify-series.sh SERIES in order
+#    with straight `git apply` (no --3way, no fuzz).
+# 4. Run ./patches/verify-series.sh (must print DIFFER=0, exit 0).
+# 5. Build in dependency order (see scripts/bootstrap-worktree.sh BUILD_ORDER).
 ```
 
 **Do not skip Classic/UI.** If `PresentationFramework.Classic.dll` or
@@ -160,16 +94,15 @@ Pin: `1346571efc19a83a90edf3abe9059d18f8412cdb` (dotnet/wpf main at survey;
 "Source code updates from dotnet/dotnet (#11838)"). Also in
 `patches/UPSTREAM.txt` and as the gitlink SHA.
 
-The full 15-directory cone is required: `Themes/` holds
-PresentationFramework.Classic (0006) and the theme BAML, `cycle-breakers/` +
+The full 16-directory cone is required: `Themes/` holds
+PresentationFramework.Classic/Aero2/Fluent and the theme BAML, `cycle-breakers/` +
 `System.Printing` + `ReachFramework` + `System.Windows.Primitives` +
-`System.Windows.Input.Manipulations` are needed to build the impl set the
-runtime bundle ships, and `eng/WpfArcadeSdk` is
+`System.Windows.Input.Manipulations` + `System.Windows.Controls.Ribbon` are needed
+to build the impl set the runtime bundle ships, and `eng/WpfArcadeSdk` is
 the Arcade SDK the WPF projects build with. Deliberately excluded:
 `PresentationBuildTasks` (its net6.0 build is not part of the impl build —
 with it present the WPF build tries to compile the toolchain), `WpfGfx`,
-`DirectWriteForwarder`, `WindowsFormsIntegration`,
-`System.Windows.Controls.Ribbon`, `Extensions`.
+`DirectWriteForwarder`, `WindowsFormsIntegration`, `Extensions`.
 
 Verify with `git -C third_party/dotnet-wpf rev-parse HEAD` (must print the
 pin). Sparse checkout and the case-alias symlinks are **local config** on
@@ -888,6 +821,30 @@ workstream, 2026-08-20).
   Proven: `RichTextBox` with a couple of paragraphs lays out and renders
   text (glyph pixels + caret) via the managed PTS path; `Nova.Pts.Tests`
   5/5 including struct-layout pins against the PresentationCore nest.
+
+- `0025-cursorpos-linux-trap.patch` — guards Win32 `GetCursorPos` / cursor
+  position queries on Linux through `SdlHost.GetGlobalMousePosition`.
+
+- `0024-mimetypemapper-image-extensions.patch` — maps standard image MIME
+  extensions without the Windows registry in `MimeTypeMapper`.
+
+- `0023-thememode-linux-light.patch` — routes `ThemeManager.IsSystemThemeLight`
+  to `HostTheme.IsLightTheme` on Linux instead of Windows registry reads.
+
+- `0022-popup-clientscreen-linux-origin.patch` — translates popup client/screen
+  coordinates on Linux via `SdlPresentationSource` window origin.
+
+- `0021-safenativemethods-tickcount-linux.patch` — routes `GetMessageTime` /
+  tick-count queries on Linux to `Environment.TickCount`.
+
+- `0020-readerwriterlock-linux-wait.patch` — routes `ReaderWriterLockWrapper`
+  blocking waits on Linux through `Nova.SystemTheme.WaitHandles.WaitMultiple`.
+
+- `0019-nlgspeller-linux-guard.patch` — guards the Windows-only `NLGSpellerInterop`
+  COM activation on Linux (later superseded by `0062-linux-hunspell-speller.patch`).
+
+- `0018-window-showdialog-linux-guard.patch` — guards Win32 thread-window
+  enumeration in `Window.ShowDialog` on Linux.
 
 - `0026-linux-decoderinfo-cache.patch` — WIC codec-info shim for the
   decoder-cache hit path (WPFGallery port, 2026-08-26). WPF caches the

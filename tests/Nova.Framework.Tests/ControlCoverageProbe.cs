@@ -32,6 +32,7 @@ namespace Nova.Framework.Tests;
 public sealed partial class WindowTextBlockTests
 {
     [Fact]
+    [Trait("Category", "OptInProbe")]
     public void ControlCoverage_Probe_ReportsPerControl()
     {
         string repoRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
@@ -70,17 +71,12 @@ public sealed partial class WindowTextBlockTests
     }
 
     /// <summary>
-    /// Evidence for the multi-window rendering bug. Run with <c>NOVA_CONTROL_PROBE=1</c>.
-    /// Measured result (2026-08-18): the FIRST window per process renders (colors=2, fills=2),
-    /// every later window reads back the clear color even though its graph holds the full WPF
-    /// content (resources, root, colored brushes, render-data blobs). The difference: the later
-    /// graphs' <c>Root</c> handle is not in the graph's own resource table (seq#1 Root=2, tree
-    /// starts at v15), so <c>WalkVisual(Root)</c> bails at <c>_resources.TryGetValue</c> and
-    /// Rasterize emits nothing. <c>DuceRuntime</c> bindings/channel mappings also leak on
-    /// <c>Window.Close()</c> (never detached), which turns the single-binding fallback of
-    /// <c>GraphFor</c> into a null (dropped commits) for unregistered channels.
+    /// Diagnostic probe for multi-window rendering. Opt-in via <c>NOVA_CONTROL_PROBE=1</c>.
+    /// Note: <c>DuceRuntime</c> binding/channel drain on <c>Window.Close()</c> is asserted directly
+    /// in <c>Window_ShowThenClose_DrainsDuceBindingsAndChannelMappings</c>.
     /// </summary>
     [Fact]
+    [Trait("Category", "OptInProbe")]
     public void Debug_MultiWindow_Classify()
     {
         if (Environment.GetEnvironmentVariable("NOVA_CONTROL_PROBE") != "1")

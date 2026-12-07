@@ -7,11 +7,11 @@ namespace Nova.Vulkan.Tests;
 // Validation is opt-in via NovaTestVulkan.DeviceOptions() (see that helper): the Khronos
 // validation layer's GetDispatchDevice aborts the process under rapid device create/destroy
 // churn. Set NOVA_TEST_VULKAN_VALIDATION=1 to re-enable validation for a deliberate run;
-// Device_CreateWithValidation_ReportsDeviceName reflects the switch.
+// Device_ValidationMatchesSwitch reflects the switch.
 public sealed class VulkanTests
 {
     [Fact]
-    public void Device_CreateWithValidation_ReportsDeviceName()
+    public void Device_ValidationMatchesSwitch()
     {
         using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
 

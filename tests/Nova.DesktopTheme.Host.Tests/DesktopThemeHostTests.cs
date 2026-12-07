@@ -99,10 +99,13 @@ public sealed partial class DesktopThemeHostTests : IDisposable
     [Fact]
     public void ApplyLive_SourceDeleted_YieldsEmptyAndKeepsCurrent()
     {
-        // Re-apply the fresh fixture first so the process-wide statics are reset.
-        IHostMetrics? provider = DesktopThemeApplier.ApplyToProvider(
-            null,
-            DesktopThemeApplier.CreateDefault(_configDir));
+        // Use file-only sources so the test is isolated from the live session's D-Bus portal.
+        var fileOnlyApplier = new DesktopThemeApplier(
+        [
+            new KdeGlobalsSource(Path.Combine(_configDir, ".config", "kdeglobals")),
+            new TrolltechConfigSource(Path.Combine(_configDir, ".config", "Trolltech.conf"))
+        ]);
+        IHostMetrics? provider = DesktopThemeApplier.ApplyToProvider(null, fileOnlyApplier);
         Assert.NotNull(provider);
         HostTheme.SetProvider(provider);
         // Clear any SystemColors memoization from prior tests.

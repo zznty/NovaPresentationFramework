@@ -17,9 +17,11 @@
     <Project Path="src/Nova.Pts/Nova.Pts.csproj" />
     <Project Path="src/Nova.Sdl/Nova.Sdl.csproj" />
     <Project Path="src/Nova.SdlSource/Nova.SdlSource.csproj" />
+    <Project Path="src/Nova.Serialization/Nova.Serialization.csproj" />
     <Project Path="src/Nova.SystemTheme/Nova.SystemTheme.csproj" />
     <Project Path="src/Nova.Text/Nova.Text.csproj" />
     <Project Path="src/Nova.Vulkan/Nova.Vulkan.csproj" />
+    <Project Path="src/WindowsFormsIntegration/WindowsFormsIntegration.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Nova.Classification.Generator/Nova.Classification.Generator.csproj" />
@@ -29,6 +31,7 @@
     <Project Path="tests/Nova.DesktopTheme.Tests/Nova.DesktopTheme.Tests.csproj" />
     <Project Path="tests/Nova.DesktopTheme.Host.Tests/Nova.DesktopTheme.Host.Tests.csproj" />
     <Project Path="tests/Nova.FontConfig.Tests/Nova.FontConfig.Tests.csproj" />
+    <Project Path="tests/Nova.Framework.Tests/Nova.Framework.Tests.csproj" />
     <Project Path="tests/Nova.FreeType.Tests/Nova.FreeType.Tests.csproj" />
     <Project Path="tests/Nova.Geometry.Tests/Nova.Geometry.Tests.csproj" />
     <Project Path="tests/Nova.Imaging.Tests/Nova.Imaging.Tests.csproj" />
@@ -41,6 +44,8 @@
     <Project Path="tests/Nova.MilCmd.Tests/Nova.MilCmd.Tests.csproj" />
     <Project Path="tests/Nova.Pts.Tests/Nova.Pts.Tests.csproj" />
     <Project Path="tests/Nova.Sdl.Tests/Nova.Sdl.Tests.csproj" />
+    <Project Path="tests/Nova.SdlSource.Tests/Nova.SdlSource.Tests.csproj" />
+    <Project Path="tests/Nova.Serialization.Tests/Nova.Serialization.Tests.csproj" />
     <Project Path="tests/Nova.SystemTheme.Tests/Nova.SystemTheme.Tests.csproj" />
     <Project Path="tests/Nova.Text.Tests/Nova.Text.Tests.csproj" />
     <Project Path="tests/Nova.Vulkan.Tests/Nova.Vulkan.Tests.csproj" />

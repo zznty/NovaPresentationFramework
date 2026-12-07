@@ -11,8 +11,8 @@ namespace Nova.TestSupport;
 /// reproduced with both the Intel Xe and lavapipe ICDs, with xunit parallelism on and off,
 /// and absent entirely when the layer is unloadable). Set <c>NOVA_TEST_VULKAN_VALIDATION=1</c>
 /// to re-enable validation for a deliberate run that checks OUR vk usage instead of raster
-/// pixels. Nova.Vulkan.Tests keeps validation enabled permanently (its job is Vulkan
-/// correctness). The WINDOW path (every Window.Show) was hardcoded to validation-enabled
+/// pixels. All suites (including <c>Nova.Vulkan.Tests</c>) honor this opt-in switch. The
+/// WINDOW path (every Window.Show) was hardcoded to validation-enabled
 /// until SdlPresentationSource gated it behind the product switch NOVA_VULKAN_VALIDATION=1
 /// (default off); this test switch remains distinct and test-scoped.
 /// </summary>

@@ -57,17 +57,24 @@ for existing in "${series[@]}"; do
 done
 
 # Collect the live changes not covered by any patch: modified/deleted tracked
-# files plus untracked (new) files. Untracked entries that are not regular
-# files (case-alias symlinks, directories) are skipped — only real new files
-# can become patch content.
+# files plus untracked (new) regular files. Untracked symlinks (case-alias
+# symlinks) and directories are skipped.
 changed=()
 while IFS= read -r path; do
-    [ -f "$SUBMODULE/$path" ] || continue
+    [ -n "$path" ] || continue
     changed+=("$path")
-done < <(git -C "$SUBMODULE" diff --name-only HEAD; git -C "$SUBMODULE" ls-files --others --exclude-standard)
+done < <(git -C "$SUBMODULE" diff --name-only HEAD)
+
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    [ -f "$SUBMODULE/$path" ] && [ ! -L "$SUBMODULE/$path" ] || continue
+    changed+=("$path")
+done < <(git -C "$SUBMODULE" ls-files --others --exclude-standard)
+
+[ "${#changed[@]}" -gt 0 ] || die "no live changes to capture (submodule tree matches the registered series)"
 
 # Uniquify preserving order.
-mapfile -t changed < <(printf '%s\n' "${changed[@]}" | awk '!seen[$0]++')
+mapfile -t changed < <(printf '%s\n' "${changed[@]}" | awk 'NF && !seen[$0]++')
 
 [ "${#changed[@]}" -gt 0 ] || die "no live changes to capture (submodule tree matches the registered series)"
 

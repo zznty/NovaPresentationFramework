@@ -102,15 +102,6 @@ public sealed partial class SdlPresentationSourceTests
             dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, 128, 96));
             var geo = System.Windows.Media.Geometry.Parse(arrowData);
             geo.Freeze();
-            // dump the compiled path stream for byte-level forensics
-            var pg = geo; // StreamGeometry (Parse returns StreamGeometry)
-            var dataProp = pg.GetType().GetProperty("SerializedData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            var data = dataProp?.GetValue(pg) is byte[] d ? d : null;
-            if (data != null)
-            {
-                System.IO.File.WriteAllBytes("/tmp/arrow-path.bin", data);
-            }
-
             dc.DrawGeometry(Brushes.Black, null, geo);
         }
 
@@ -145,12 +136,6 @@ public sealed partial class SdlPresentationSourceTests
                     run = 0;
                 }
             }
-        }
-
-        using (var fs = System.IO.File.Create("/tmp/arrow-render.ppm"))
-        {
-            fs.Write(System.Text.Encoding.ASCII.GetBytes($"P6\n128 96\n255\n"));
-            fs.Write(bytes);
         }
 
         // the classic arrow glyph spans ~48x48; ring-shaped (outline). A C/blob would be

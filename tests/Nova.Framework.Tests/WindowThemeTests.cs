@@ -40,16 +40,8 @@ public sealed partial class WindowTextBlockTests
     [Fact]
     public void Theme_EnvVarSelection_AppliesWhenNovaThemeSet()
     {
-        // User-facing opt-in: NOVA_THEME=aero / NOVA_THEME=aero2 in the process environment
-        // must select the Aero2 themed dictionary. Trivially passes when the variable is
-        // unset (default Classic runs); asserts for real when the suite is started with it,
-        // e.g. `NOVA_THEME=aero2 dotnet test ...`.
-        string? env = Environment.GetEnvironmentVariable("NOVA_THEME");
-        if (string.IsNullOrEmpty(env))
-        {
-            return;
-        }
-
+        string? previous = Environment.GetEnvironmentVariable("NOVA_THEME");
+        Environment.SetEnvironmentVariable("NOVA_THEME", "aero2");
         HostTheme.SetTheme(null); // force a re-read of NOVA_THEME
         FireThemeChanged();
         try
@@ -62,11 +54,13 @@ public sealed partial class WindowTextBlockTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable("NOVA_THEME", previous);
             RestoreClassicTheme();
         }
     }
+
     [Fact]
-    public void Theme_DefaultAero2_LoadsAero2Dictionary_And_ChromeIsAero2()
+    public void Theme_DefaultAero2_LoadsAero2Dictionary()
     {
         // Default (no NOVA_THEME, no override) is Aero2: the themed dictionary must be the
         // aero2 one and the button chrome must be Aero2's button fill (#DDDDDD → ~184 sRGB

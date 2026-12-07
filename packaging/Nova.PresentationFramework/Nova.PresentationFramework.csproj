@@ -238,12 +238,12 @@
         Condition="$([System.IO.Path]::GetFileName('%(BuiltProjectOutputGroupOutput.Identity)')) == 'Nova.PresentationFramework.dll'" />
     </ItemGroup>
 
-    <!-- Fail fast: the package contract is exactly 36 top-level dlls per TFM
-         (14 WPF + WindowsFormsIntegration + 17 Nova.* + System.Printing etc.).
+    <!-- Fail fast: the package contract is exactly 37 top-level dlls per TFM
+         (15 WPF + WindowsFormsIntegration + 21 Nova.* = 37).
          GetTargetPath on an unbuilt project yields nothing and an unbuilt
          Nova.* project is absent from the copy-local set — either way the
-         count drops below 36 and the pack must fail loudly rather than ship a
-         silently incomplete bundle. Adding a 37th shipping assembly requires
+         count drops below 37 and the pack must fail loudly rather than ship a
+         silently incomplete bundle. Adding a 38th shipping assembly requires
          bumping this constant on purpose. -->
     <PropertyGroup>
       <_NovaWpfProjectCount>@(_NovaWpfProjects->Count())</_NovaWpfProjectCount>

@@ -105,6 +105,22 @@ for f in "${files[@]}"; do
             echo "regenerate: NOTE: $f fully superseded by later patches — hunks dropped"
             continue
         fi
+        later_deletes=0
+        for ((i = idx + 1; i < ${#series[@]}; i++)); do
+            if awk -v target="a/$f" '
+                $0 == "diff --git " target " b/" substr(target, 3) { in_file = 1; next }
+                /^diff --git / { in_file = 0 }
+                in_file && /^deleted file mode / { found = 1 }
+                END { exit(found ? 0 : 1) }
+            ' "$PATCH_DIR/${series[$i]}.patch"; then
+                later_deletes=1
+                break
+            fi
+        done
+        if [ "$later_deletes" -eq 1 ]; then
+            echo "regenerate: NOTE: $f deleted by a later patch — hunks dropped"
+            continue
+        fi
         if [ -f "$tmp/$f" ]; then
             # The patch deletes the file.
             kept+=("$f")

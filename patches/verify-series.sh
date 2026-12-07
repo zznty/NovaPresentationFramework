@@ -179,6 +179,28 @@ while IFS= read -r f; do
     fi
 done < "$patched_files"
 
+# 4. Catch live submodule edits/deletions/new files NOT owned by any patch in SERIES.
+while IFS= read -r live_path; do
+    [ -n "$live_path" ] || continue
+    if ! grep -Fxq "$live_path" "$patched_files"; then
+        echo "  DIFFER $live_path (unowned live tracked modification)"
+        differ=$((differ+1))
+    fi
+done < <(git -C "$SUBMODULE" diff --name-only HEAD)
+
+while IFS= read -r untracked_path; do
+    [ -n "$untracked_path" ] || continue
+    # Skip case-alias symlinks and build artifacts.
+    [ -f "$SUBMODULE/$untracked_path" ] && [ ! -L "$SUBMODULE/$untracked_path" ] || continue
+    case "$untracked_path" in
+        artifacts/*) continue ;;
+    esac
+    if ! grep -Fxq "$untracked_path" "$patched_files"; then
+        echo "  DIFFER $untracked_path (unowned live untracked file)"
+        differ=$((differ+1))
+    fi
+done < <(git -C "$SUBMODULE" ls-files --others --exclude-standard)
+
 echo "== MATCH=$match DIFFER=$differ =="
 if [ "$fail" -ne 0 ] || [ "$differ" -ne 0 ]; then
     echo "verify-series: FAILED (failed applies: $fail, differs: $differ)" >&2

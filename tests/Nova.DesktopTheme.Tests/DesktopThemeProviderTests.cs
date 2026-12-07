@@ -63,6 +63,27 @@ public sealed class DesktopThemeProviderTests
     }
 
     [Fact]
+    public void PixelsPerInch_HiDpiInnerDisplayScale_IsNotDowngradedBy96DpiPalette()
+    {
+        var palette = new DesktopPalette(
+            new Dictionary<int, int>(),
+            font: null,
+            pixelsPerInch: 96,
+            accentColorRef: null,
+            isDark: null);
+        var provider = new DesktopThemeProvider(new HiDpiMetrics(192), palette);
+        Assert.Equal(192, provider.PixelsPerInch);
+    }
+
+    private sealed class HiDpiMetrics(int dpi) : IHostMetrics
+    {
+        public int PixelsPerInch => dpi;
+        public int DoubleClickTime => 500;
+        public void GetWorkArea(out int left, out int top, out int right, out int bottom) { left = 0; top = 0; right = 3840; bottom = 2160; }
+        public int GetSystemMetric(int index) => 0;
+    }
+
+    [Fact]
     public void NonClient_WithFont_ProducesMetricsWithDesktopFont()
     {
         var font = new SystemFontMetrics("Noto Sans", -13, 400);

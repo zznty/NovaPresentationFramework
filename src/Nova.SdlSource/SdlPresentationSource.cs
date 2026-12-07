@@ -1014,6 +1014,12 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             UnregisterSource(this);
         }
 
+        if (FirstLiveSource() is null)
+        {
+            CancelDeactivation();
+            s_appActivated = false;
+        }
+
         InputSite?.Dispose();
         InputSite = null;
         RemoveSource();
@@ -1074,7 +1080,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 EndDragMove();
                 CancelActiveComposition();
                 _ = DispatchMessageHook(WM_ACTIVATE, IntPtr.Zero, IntPtr.Zero);
-                if (Keyboard.PrimaryDevice.ActiveSource == this)
+                if (Keyboard.PrimaryDevice.ActiveSource == this && Mouse.Captured is null)
                 {
                     Report(new RawKeyboardInputReport(
                         this,
@@ -1084,19 +1090,6 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                         0,
                         isExtendedKey: false,
                         isSystemKey: false,
-                        0,
-                        IntPtr.Zero));
-                }
-
-                if (ReferenceEquals(Mouse.PrimaryDevice.ActiveSource, this))
-                {
-                    Report(new RawMouseInputReport(
-                        InputMode.Foreground,
-                        Environment.TickCount,
-                        this,
-                        RawMouseActions.Deactivate,
-                        0,
-                        0,
                         0,
                         IntPtr.Zero));
                 }
@@ -1125,6 +1118,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.MouseLeft:
                 if (s_activeIntraAppDrag is null
                     && Frame.Window?.IsMouseCaptured != true
+                    && Mouse.Captured is null
                     && ReferenceEquals(Mouse.PrimaryDevice.ActiveSource, this))
                 {
                     Report(new RawMouseInputReport(

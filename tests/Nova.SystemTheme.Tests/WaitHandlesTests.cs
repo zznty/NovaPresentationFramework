@@ -16,11 +16,13 @@ public sealed class WaitHandlesTests
     /// </summary>
     private sealed class NotifyingSynchronizationContext : SynchronizationContext
     {
+        private readonly ManualResetEventSlim? _waitEntered;
         private int _depth;
         private int _waits;
 
-        public NotifyingSynchronizationContext()
+        public NotifyingSynchronizationContext(ManualResetEventSlim? waitEntered = null)
         {
+            _waitEntered = waitEntered;
             SetWaitNotificationRequired();
         }
 
@@ -29,6 +31,7 @@ public sealed class WaitHandlesTests
         public override int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout)
         {
             _ = Interlocked.Increment(ref _waits);
+            _waitEntered?.Set();
             int depth = Interlocked.Increment(ref _depth);
             try
             {
@@ -209,7 +212,8 @@ public sealed class WaitHandlesTests
             rwLock.ExitWriteLock();
         });
 
-        var context = new NotifyingSynchronizationContext();
+        using var waitEntered = new ManualResetEventSlim(false);
+        var context = new NotifyingSynchronizationContext(waitEntered);
         InvalidOperationException? readerFailure = null;
         var reader = new Thread(() =>
         {
@@ -230,7 +234,7 @@ public sealed class WaitHandlesTests
         Assert.True(writerHoldsLock.WaitOne(10_000));
         reader.Start();
         Assert.True(readerStarted.WaitOne(10_000));
-        Thread.Sleep(200); // let the reader reach the lock's event wait
+        Assert.True(waitEntered.Wait(10_000), "reader never entered SynchronizationContext.Wait while blocked on write lock");
         _ = releaseWriter.Set();
 
         Assert.True(reader.Join(10_000));

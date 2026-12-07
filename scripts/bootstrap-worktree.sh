@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # bootstrap-worktree.sh — take a fresh worktree from nothing to a state where
-# the full build, the 19 test suites, and the ControlProbeHarness all work.
+# the full build, all 22 test suites, and the ControlProbeHarness all work.
 #
 #   scripts/bootstrap-worktree.sh            # bootstrap + build + verify-series
 #   scripts/bootstrap-worktree.sh --no-build # bootstrap (submodule+cone+aliases+patches) only
-#   scripts/bootstrap-worktree.sh --tests    # also run the 19 suites sequentially
+#   scripts/bootstrap-worktree.sh --tests    # also run all 22 suites sequentially
 #   scripts/bootstrap-worktree.sh --harness  # also run `harness all` + `feat all`
 #   scripts/bootstrap-worktree.sh --clean    # wipe WPF artifacts/obj+bin first (stale-incremental
 #                                            # recovery: "my rebuild did nothing" — see README)
@@ -211,7 +211,7 @@ tracked_dirty() {
 # ---------------------------------------------------------------------------
 # 1. Prerequisites
 # ---------------------------------------------------------------------------
-for cmd in git dotnet perl; do
+for cmd in git dotnet; do
     command -v "$cmd" >/dev/null 2>&1 || die "missing prerequisite '$cmd' (system packages: see README 'Requirements')"
 done
 [ -n "$PIN" ] || die "no 40-hex pin found in $PATCH_DIR/UPSTREAM.txt"
@@ -272,7 +272,9 @@ for entry in "${ALIASES[@]}"; do
     link="${entry##*|}"
     link_path="$SUBMODULE/$link"
     # The link's parent must exist and the real target dir must exist.
-    [ -d "$(dirname "$link_path")" ] || die "alias parent missing for $link (tree incomplete?)"
+    parent_dir="$(dirname "$link_path")"
+    [ -d "$parent_dir" ] || die "alias parent missing for $link (tree incomplete?)"
+    [ -d "$parent_dir/$target" ] || die "alias target $target missing under $parent_dir (sparse cone incomplete?)"
     if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then
         die "case-alias path $link exists as a real file/dir, not a symlink; remove it and re-run"
     fi
@@ -375,7 +377,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 9. Optional: 19 test suites sequentially.
+# 9. Optional: all 22 test suites sequentially.
 # ---------------------------------------------------------------------------
 if [ "$DO_TESTS" -eq 1 ]; then
     [ "$DO_BUILD" -eq 1 ] || die "--tests requires the build (drop --no-build)"

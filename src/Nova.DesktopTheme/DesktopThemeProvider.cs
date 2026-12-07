@@ -24,9 +24,12 @@ public sealed class DesktopThemeProvider(IHostMetrics inner, DesktopPalette pale
         Volatile.Write(ref _palette, replacement);
     }
 
-    // Real display DPI (from SDL content scale) takes precedence over GTK xft text DPI so
-    // a 2x Wayland display is never downgraded to 96 DPI by gtk-xft-dpi.
-    public int PixelsPerInch => inner.PixelsPerInch > 0 ? inner.PixelsPerInch : (Palette.PixelsPerInch ?? 96);
+    // Real HiDPI display scale from SDL (> 96 DPI) takes precedence over GTK xft text DPI so
+    // a 2x Wayland display is never downgraded to 96 DPI by gtk-xft-dpi; when the display
+    // reports unscaled 96 DPI, a palette DPI (e.g. X11 120 DPI) is honored.
+    public int PixelsPerInch => inner.PixelsPerInch > 96
+        ? inner.PixelsPerInch
+        : (Palette.PixelsPerInch ?? inner.PixelsPerInch);
 
     public int DoubleClickTime => inner.DoubleClickTime;
 
