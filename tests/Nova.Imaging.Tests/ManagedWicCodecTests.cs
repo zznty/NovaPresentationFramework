@@ -153,4 +153,89 @@ public sealed class ManagedWicCodecTests
             WicHandleTable.Release(db);
         }
     }
+
+    [Fact]
+    public unsafe void ProgressiveDecoder_MultipleGetFrameAndReleaseThenUpdate_DoesNotThrowOrUseAfterFree()
+    {
+        Assert.Equal(0, ManagedWicCodec.CreateProgressiveDecoderToken(WicContainerFormat.Png, out nint decToken));
+        try
+        {
+            ManagedWicDecoder activeDecoder = Assert.IsType<ManagedWicDecoder>(WicHandleTable.TryGet<ManagedWicDecoder>(decToken));
+
+            SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Bgra32>? img1 = new(2, 2);
+            try
+            {
+                img1[0, 0] = new SixLabors.ImageSharp.PixelFormats.Bgra32(10, 20, 30, 255);
+                activeDecoder.UpdateFrame(img1);
+                img1 = null;
+            }
+            finally
+            {
+                img1?.Dispose();
+            }
+
+            Assert.Equal(0, ManagedWicCodec.GetFrame(decToken, 0, out nint frame1));
+            Assert.Equal(0, ManagedWicCodec.GetFrame(decToken, 0, out nint frame2));
+            Assert.Equal(frame1, frame2);
+
+            // Release one reference: the second must remain alive and readable.
+            WicHandleTable.Release(frame1);
+            byte[] buf = new byte[16];
+            fixed (byte* dst = buf)
+            {
+                Assert.Equal(0, ManagedWicCodec.BitmapSourceCopyPixels(frame2, 0, 0, 2, 2, WicPixelFormat.Bgra32, 8, 16, (nint)dst));
+            }
+
+            Assert.Equal([30, 20, 10, 255], buf[..4]);
+
+            // Release last reference, then push a new progressive frame: must not throw ObjectDisposedException.
+            WicHandleTable.Release(frame2);
+            SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Bgra32>? img2 = new(2, 2);
+            try
+            {
+                img2[0, 0] = new SixLabors.ImageSharp.PixelFormats.Bgra32(40, 50, 60, 255);
+                activeDecoder.UpdateFrame(img2);
+                img2 = null;
+            }
+            finally
+            {
+                img2?.Dispose();
+            }
+
+            Assert.Equal(0, ManagedWicCodec.GetFrame(decToken, 0, out nint frame3));
+            fixed (byte* dst = buf)
+            {
+                Assert.Equal(0, ManagedWicCodec.BitmapSourceCopyPixels(frame3, 0, 0, 2, 2, WicPixelFormat.Bgra32, 8, 16, (nint)dst));
+            }
+
+            Assert.Equal([60, 50, 40, 255], buf[..4]);
+            WicHandleTable.Release(frame3);
+        }
+        finally
+        {
+            WicHandleTable.Release(decToken);
+        }
+    }
+
+    [Fact]
+    public unsafe void ClipperAndLock_IntegerOverflowCoords_ReturnInvalidArgInsteadOfThrowing()
+    {
+        byte[] px = new byte[4 * 4 * 4];
+        fixed (byte* p = px)
+        {
+            Assert.Equal(0, ManagedWicCodec.CreateBitmapFromMemory(4, 4, WicPixelFormat.Bgra32, 16, 64, (nint)p, out nint bmp));
+            Assert.Equal(0, ManagedWicCodec.CreateTransformSlot(out nint clipper));
+            try
+            {
+                Assert.Equal(unchecked((int)0x80070057), ManagedWicCodec.BitmapClipperInitialize(clipper, bmp, int.MaxValue, 0, 2, 2));
+                Assert.Equal(unchecked((int)0x80070057), ManagedWicCodec.BitmapLock(bmp, int.MaxValue, 0, 2, 2, out nint lk));
+                Assert.Equal(0, lk);
+            }
+            finally
+            {
+                WicHandleTable.Release(clipper);
+                WicHandleTable.Release(bmp);
+            }
+        }
+    }
 }

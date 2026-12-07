@@ -14,8 +14,10 @@ namespace Nova.Imaging;
 public sealed class ManagedWicDecoder : IDisposable
 {
     private Image<Bgra32> _image;
-    private ManagedWicBitmap? _liveFrame;
+    private WeakReference<ManagedWicBitmap>? _liveFrame;
     private bool _disposed;
+
+    internal nint LiveFrameToken { get; set; }
 
     public ManagedWicDecoder(Image<Bgra32> image, WicContainerFormat containerFormat, double dpiX, double dpiY)
     {
@@ -73,14 +75,16 @@ public sealed class ManagedWicDecoder : IDisposable
         Image<Bgra32> old = Interlocked.Exchange(ref _image, frame);
         DpiX = frame.MetaData.HorizontalResolution > 0 ? frame.MetaData.HorizontalResolution : DpiX;
         DpiY = frame.MetaData.VerticalResolution > 0 ? frame.MetaData.VerticalResolution : DpiY;
-        if (_liveFrame is not null)
+        old?.Dispose();
+
+        if (_liveFrame is not null && _liveFrame.TryGetTarget(out ManagedWicBitmap? live) && !live.IsDisposed)
         {
-            // The live bitmap swaps its own backing and disposes the old image.
-            _liveFrame.UpdateFrom(frame);
+            UpdateLiveFrameCopy(live, frame);
         }
         else
         {
-            old?.Dispose();
+            _liveFrame = null;
+            LiveFrameToken = 0;
         }
     }
 
@@ -91,7 +95,8 @@ public sealed class ManagedWicDecoder : IDisposable
     /// handle, not by the decoder stream.
     /// </summary>
     /// <remarks>Progressive decoders are the exception: the single frame is a LIVE view over
-    /// the decoder's backing so progressive updates reach already-materialized frames.</remarks>
+    /// its own cloned backing that receives updates from <see cref="UpdateFrame"/> while live,
+    /// without coupling decoder and frame disposal.</remarks>
     public ManagedWicBitmap GetFrame(int index)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -102,16 +107,53 @@ public sealed class ManagedWicDecoder : IDisposable
 
         if (IsProgressive)
         {
-            _liveFrame ??= new ManagedWicBitmap(_image, WicPixelFormat.Bgra32, DpiX, DpiY, 0);
-            _liveFrame.UpdateFrom(_image);
-            return _liveFrame;
+            if (_liveFrame is not null && _liveFrame.TryGetTarget(out ManagedWicBitmap? existing) && !existing.IsDisposed)
+            {
+                UpdateLiveFrameCopy(existing, _image);
+                return existing;
+            }
+
+            ManagedWicBitmap fresh = CreateOwnedFrame(_image, 0, DpiX, DpiY);
+            _liveFrame = new WeakReference<ManagedWicBitmap>(fresh);
+            return fresh;
         }
 
-        // Copy exactly the requested frame into a fresh single-frame image so the returned
-        // bitmap owns its memory and outlives this decoder. (The compat ImageSharp build
-        // exposes no ImageFrame<T>.Clone, so copy row-by-row through ProcessPixelRows.)
-        Image<Bgra32> clone = new(_image.Configuration, _image.Width, _image.Height);
-        ImageFrame<Bgra32> sourceFrame = _image.Frames[index];
+        return CreateOwnedFrame(_image, index, DpiX, DpiY);
+    }
+
+    private static void UpdateLiveFrameCopy(ManagedWicBitmap live, Image<Bgra32> source)
+    {
+        Image<Bgra32>? clone = CloneFrame(source, 0);
+        try
+        {
+            live.UpdateFrom(clone);
+            clone = null;
+        }
+        finally
+        {
+            clone?.Dispose();
+        }
+    }
+
+    private static ManagedWicBitmap CreateOwnedFrame(Image<Bgra32> source, int frameIndex, double dpiX, double dpiY)
+    {
+        Image<Bgra32>? clone = CloneFrame(source, frameIndex);
+        try
+        {
+            var bitmap = new ManagedWicBitmap(clone, WicPixelFormat.Bgra32, dpiX, dpiY, 0);
+            clone = null;
+            return bitmap;
+        }
+        finally
+        {
+            clone?.Dispose();
+        }
+    }
+
+    private static Image<Bgra32> CloneFrame(Image<Bgra32> source, int frameIndex)
+    {
+        Image<Bgra32> clone = new(source.Configuration, source.Width, source.Height);
+        ImageFrame<Bgra32> sourceFrame = source.Frames[frameIndex];
         sourceFrame.ProcessPixelRows(clone.Frames[0], (sourceBuffer, destinationBuffer) =>
         {
             for (int y = 0; y < sourceBuffer.Height; y++)
@@ -119,8 +161,7 @@ public sealed class ManagedWicDecoder : IDisposable
                 sourceBuffer.GetRowSpan(y).CopyTo(destinationBuffer.GetRowSpan(y));
             }
         });
-
-        return new ManagedWicBitmap(clone, WicPixelFormat.Bgra32, DpiX, DpiY, 0);
+        return clone;
     }
 
     public void Dispose()

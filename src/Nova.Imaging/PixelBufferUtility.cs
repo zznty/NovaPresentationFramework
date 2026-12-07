@@ -70,19 +70,21 @@ public static class PixelBufferUtility
                 continue;
             }
 
-            uint dstBase = outputOffsetInBits + (row * outputStride * 8);
-            uint srcBase = inputOffsetInBits + (row * inputStride * 8);
+            uint dstBase = outputOffsetInBits & 7u;
+            uint srcBase = inputOffsetInBits & 7u;
             for (uint i = 0; i < copyWidthInBits; i++)
             {
-                bool bit = ((source[(int)((srcBase + i) >> 3)] >> (7 - (int)((srcBase + i) & 7))) & 1) != 0;
-                byte mask = (byte)(1 << (7 - (int)((dstBase + i) & 7)));
+                uint s = srcBase + i;
+                uint d = dstBase + i;
+                bool bit = ((source[(int)(s >> 3)] >> (7 - (int)(s & 7))) & 1) != 0;
+                byte mask = (byte)(1 << (7 - (int)(d & 7)));
                 if (bit)
                 {
-                    dest[(int)((dstBase + i) >> 3)] |= mask;
+                    dest[(int)(d >> 3)] |= mask;
                 }
                 else
                 {
-                    dest[(int)((dstBase + i) >> 3)] &= (byte)~mask;
+                    dest[(int)(d >> 3)] &= (byte)~mask;
                 }
             }
         }

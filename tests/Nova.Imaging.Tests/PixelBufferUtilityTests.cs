@@ -72,4 +72,17 @@ public sealed class PixelBufferUtilityTests
 
         Assert.Equal([0x00], output);
     }
+
+    [Fact]
+    public void CopyPixels_SubByteNonZeroByteOffsetMultiRow_DoesNotDoubleOffset()
+    {
+        // 2 rows, 10 bits wide, outputOffsetInBits = 8 (1 byte), outputStride = 4.
+        // Row 0 writes into output[1..2], row 1 writes into output[5..6].
+        byte[] input = [0b1010_1100, 0b1100_0000, 0b0101_0011, 0b1000_0000];
+        byte[] output = new byte[8];
+
+        PixelBufferUtility.CopyPixels(output, 4, 8, input, 2, 0, 2, 10);
+
+        Assert.Equal([0x00, 0b1010_1100, 0b1100_0000, 0x00, 0x00, 0b0101_0011, 0b1000_0000, 0x00], output);
+    }
 }

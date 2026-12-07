@@ -164,11 +164,24 @@ public static class ManagedWicCodec
             return unchecked((int)0x80004003); // E_POINTER
         }
 
+        if (decoder.IsProgressive && index == 0 && decoder.LiveFrameToken != 0
+            && WicHandleTable.TryGet<ManagedWicBitmap>(decoder.LiveFrameToken) is { IsDisposed: false })
+        {
+            WicHandleTable.AddRef(decoder.LiveFrameToken);
+            frameToken = decoder.LiveFrameToken;
+            return 0;
+        }
+
         ManagedWicBitmap frame = decoder.GetFrame((int)index);
         ManagedWicBitmap? tracked = frame;
         try
         {
             frameToken = WicHandleTable.Create(frame);
+            if (decoder.IsProgressive && index == 0)
+            {
+                decoder.LiveFrameToken = frameToken;
+            }
+
             tracked = null;
             return 0;
         }
@@ -457,7 +470,8 @@ public static class ManagedWicCodec
         }
 
         if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
-            x + width > source.PixelWidth || y + height > source.PixelHeight)
+            x > source.PixelWidth || y > source.PixelHeight ||
+            width > source.PixelWidth - x || height > source.PixelHeight - y)
         {
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
@@ -710,7 +724,8 @@ public static class ManagedWicCodec
         }
 
         if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
-            x + width > bitmap.PixelWidth || y + height > bitmap.PixelHeight)
+            x > bitmap.PixelWidth || y > bitmap.PixelHeight ||
+            width > bitmap.PixelWidth - x || height > bitmap.PixelHeight - y)
         {
             return unchecked((int)0x80070057); // E_INVALIDARG
         }

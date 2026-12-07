@@ -41,6 +41,8 @@ public sealed class ManagedWicBitmap : IDisposable
 
     public int PixelHeight => Image.Height;
 
+    internal bool IsDisposed => _disposed;
+
     /// <summary>The internal (straight) pixel layout the <see cref="Image{Bgra32}"/> stores.</summary>
     public WicPixelFormat Format { get; }
 
