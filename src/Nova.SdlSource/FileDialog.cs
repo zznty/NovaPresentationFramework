@@ -37,9 +37,59 @@ public sealed class FileDialogCompletedEventArgs(FileDialogSession session) : Ev
 public sealed class FileDialogSession(Nova.Sdl.FileDialogSession inner)
 {
     private readonly Nova.Sdl.FileDialogSession _inner = inner;
+    private readonly Lock _completionGate = new();
+    private EventHandler<FileDialogCompletedEventArgs>? _completed;
+    private bool _isCompleted;
 
-    /// <summary>Raised when the dialog finishes, on the SDL thread. Never raised more than once.</summary>
-    public event EventHandler<FileDialogCompletedEventArgs>? Completed;
+    /// <summary>Whether the dialog has already finished.</summary>
+    public bool IsCompleted
+    {
+        get
+        {
+            lock (_completionGate)
+            {
+                return _isCompleted;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Raised when the dialog finishes, on the SDL thread. Never raised more than once per
+    /// subscriber; if the dialog already completed synchronously before subscription, the
+    /// handler is invoked immediately on subscription.
+    /// </summary>
+    public event EventHandler<FileDialogCompletedEventArgs>? Completed
+    {
+        add
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            bool alreadyCompleted;
+            lock (_completionGate)
+            {
+                alreadyCompleted = _isCompleted;
+                if (!alreadyCompleted)
+                {
+                    _completed += value;
+                }
+            }
+
+            if (alreadyCompleted)
+            {
+                value(this, new FileDialogCompletedEventArgs(this));
+            }
+        }
+        remove
+        {
+            lock (_completionGate)
+            {
+                _completed -= value;
+            }
+        }
+    }
 
     /// <summary>The chosen paths: <see langword="null"/> = error, empty = canceled.</summary>
     public IReadOnlyList<string>? FileNames => _inner.FileNames;
@@ -49,6 +99,19 @@ public sealed class FileDialogSession(Nova.Sdl.FileDialogSession inner)
 
     internal void RaiseCompleted()
     {
-        Completed?.Invoke(this, new FileDialogCompletedEventArgs(this));
+        EventHandler<FileDialogCompletedEventArgs>? handlers;
+        lock (_completionGate)
+        {
+            if (_isCompleted)
+            {
+                return;
+            }
+
+            _isCompleted = true;
+            handlers = _completed;
+            _completed = null;
+        }
+
+        handlers?.Invoke(this, new FileDialogCompletedEventArgs(this));
     }
 }

@@ -143,7 +143,7 @@ public sealed class SdlHost : IDisposable
         ArgumentNullException.ThrowIfNull(text);
         unsafe
         {
-            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(text);
+            byte[] utf8 = [.. System.Text.Encoding.UTF8.GetBytes(text), 0];
             fixed (byte* utf8Ptr = utf8)
             {
                 _ = SdlApi.SetClipboardText((sbyte*)utf8Ptr);
@@ -285,37 +285,26 @@ public sealed class SdlHost : IDisposable
             throw new ArgumentException("At least one mime type is required.", nameof(data));
         }
 
+        foreach ((string mime, byte[] bytes) in data)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(mime);
+            if (bytes is null || bytes.Length == 0)
+            {
+                throw new ArgumentException($"Clipboard data for '{mime}' must not be empty.", nameof(data));
+            }
+        }
+
         ClipboardEntry[] entries = new ClipboardEntry[data.Count];
         int index = 0;
         foreach ((string mime, byte[] bytes) in data)
         {
-            ArgumentException.ThrowIfNullOrEmpty(mime);
-            if (bytes.Length == 0)
-            {
-                throw new ArgumentException($"Clipboard data for '{mime}' must not be empty.", nameof(data));
-            }
-
             entries[index++] = new ClipboardEntry(mime, bytes, GCHandle.Alloc(bytes, GCHandleType.Pinned));
         }
 
-        long token;
-        lock (s_clipboardGate)
-        {
-            token = ++s_clipboardToken;
-            s_clipboardEntries = entries;
-        }
-
-        lock (s_clipboardGate)
-        {
-            s_clipboardClaims.Add(new ClipboardClaim { Token = token, Entries = entries });
-        }
-
-        GCHandle tokenPin = GCHandle.Alloc(token, GCHandleType.Pinned);
-
         unsafe
         {
-            // SDL_SetClipboardData takes a null-terminated mime list; the pins live only
-            // for the duration of the call (SDL copies the list).
+            // SDL_SetClipboardData takes a null-terminated mime list; SDL may read the
+            // mime list lazily, so its pins outlive this call and are released with the claim.
             sbyte*[] pointers = new sbyte*[entries.Length];
             GCHandle[] stringPins = new GCHandle[entries.Length];
             byte[][] utf8 = new byte[entries.Length][];
@@ -326,6 +315,18 @@ public sealed class SdlHost : IDisposable
                 pointers[i] = (sbyte*)stringPins[i].AddrOfPinnedObject();
             }
 
+            long token;
+            ClipboardClaim claim;
+            lock (s_clipboardGate)
+            {
+                token = ++s_clipboardToken;
+                s_clipboardEntries = entries;
+                claim = new ClipboardClaim { Token = token, Entries = entries, MimePins = stringPins };
+                s_clipboardClaims.Add(claim);
+            }
+
+            GCHandle tokenPin = GCHandle.Alloc(token, GCHandleType.Pinned);
+
             fixed (sbyte** mimeList = pointers)
             {
                 byte ok = SdlApi.SetClipboardData(
@@ -334,20 +335,36 @@ public sealed class SdlHost : IDisposable
                     userdata: (void*)GCHandle.ToIntPtr(tokenPin),
                     mimeList,
                     (nuint)entries.Length);
-                // SDL may read the mime list lazily, so its pins outlive this call
-                // and are released with the claim.
-                lock (s_clipboardGate)
-                {
-                    s_clipboardClaims[^1].MimePins = stringPins;
-                }
 
                 if (ok == 0)
                 {
                     tokenPin.Free();
                     lock (s_clipboardGate)
                     {
-                        _ = s_clipboardClaims.RemoveAll(claim => claim.Token == token);
-                        s_clipboardEntries = null;
+                        bool removed = s_clipboardClaims.Remove(claim);
+                        if (removed)
+                        {
+                            foreach (ref readonly ClipboardEntry entry in claim.Entries.AsSpan())
+                            {
+                                if (entry.Pin.IsAllocated)
+                                {
+                                    entry.Pin.Free();
+                                }
+                            }
+
+                            foreach (GCHandle mimePin in claim.MimePins)
+                            {
+                                if (mimePin.IsAllocated)
+                                {
+                                    mimePin.Free();
+                                }
+                            }
+                        }
+
+                        if (s_clipboardToken == token)
+                        {
+                            s_clipboardEntries = null;
+                        }
                     }
 
                     return false;
@@ -414,9 +431,8 @@ public sealed class SdlHost : IDisposable
     /// Pumps the SDL event queue and maps the next event to <see cref="SdlEvent"/>. Returns
     /// <c>false</c> only when the queue is empty. Events with no <see cref="SdlEventKind"/>
     /// mapping (e.g. MouseAdded, KeyboardAdded, ClipboardUpdate) are consumed and skipped
-    /// so later queued input is not truncated by an unmapped event. Sign-agnostic deltas
-    /// (mouse motion, wheel) are clamped to non-negative values because <see cref="Size"/>
-    /// forbids negative components.
+    /// so later queued input is not truncated by an unmapped event. Signed deltas
+    /// (mouse motion, wheel) are preserved in <see cref="SdlEvent.Delta"/>.
     /// </summary>
     public bool Poll(out SdlEvent ev)
     {

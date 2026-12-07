@@ -654,6 +654,54 @@ public sealed partial class SdlHostTests
         Assert.False(SdlHost.HasClipboardData("image/png"));
         Assert.Equal([9, 9], SdlHost.GetClipboardData("text/plain"));
     }
+
+    [Fact]
+    public void ClipboardText_RoundTripsShortLongAndMultibyteStrings()
+    {
+        using SdlHost host = new();
+        string[] samples = ["A", "hello", new string('x', 257), "héllo 日本語 🚀", string.Empty];
+        foreach (string sample in samples)
+        {
+            SdlHost.SetClipboardText(sample);
+            Assert.Equal(sample, SdlHost.GetClipboardText());
+        }
+    }
+
+    [Fact]
+    public void FileDialog_ShowWithInvalidFilter_CompletesSynchronouslyAndReplaysToLateSubscribers()
+    {
+        using SdlHost host = new();
+        using SdlWindow window = host.CreateWindow(new WindowOptions { Title = "Nova.Sdl.Tests", Hidden = true });
+
+        // SDL rejects "*." filter patterns and invokes the dialog callback synchronously.
+        FileDialogSession session = SdlFileDialog.Show(
+            FileDialogKind.Open,
+            window,
+            [new FileDialogFilter("Invalid", "*.txt")],
+            initialDirectory: null,
+            allowMany: false);
+
+        using var done = new ManualResetEventSlim(false);
+        int firstInvocations = 0;
+        session.Completed += (_, _) =>
+        {
+            firstInvocations++;
+            done.Set();
+        };
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, firstInvocations);
+        Assert.True(session.IsCompleted);
+        Assert.Null(session.FileNames);
+
+        int lateInvocations = 0;
+        session.Completed += (_, e) =>
+        {
+            lateInvocations++;
+            Assert.Same(session, e.Session);
+        };
+        Assert.Equal(1, lateInvocations);
+    }
 }
 
 public sealed partial class SdlHostTests

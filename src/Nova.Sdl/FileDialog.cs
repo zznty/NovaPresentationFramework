@@ -31,11 +31,61 @@ public sealed class FileDialogSession
 {
     internal GCHandle Handle;
 
+    private readonly Lock _completionGate = new();
     private readonly List<GCHandle> _pins = [];
+    private EventHandler<FileDialogCompletedEventArgs>? _completed;
+    private bool _isCompleted;
     private int _nativeFreed;
 
-    /// <summary>Raised when the dialog finishes, on the SDL thread. Never raised more than once.</summary>
-    public event EventHandler<FileDialogCompletedEventArgs>? Completed;
+    /// <summary>Whether the dialog has already finished.</summary>
+    public bool IsCompleted
+    {
+        get
+        {
+            lock (_completionGate)
+            {
+                return _isCompleted;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Raised when the dialog finishes, on the SDL thread. Never raised more than once per
+    /// subscriber; if the dialog already completed synchronously before subscription, the
+    /// handler is invoked immediately on subscription.
+    /// </summary>
+    public event EventHandler<FileDialogCompletedEventArgs>? Completed
+    {
+        add
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            bool alreadyCompleted;
+            lock (_completionGate)
+            {
+                alreadyCompleted = _isCompleted;
+                if (!alreadyCompleted)
+                {
+                    _completed += value;
+                }
+            }
+
+            if (alreadyCompleted)
+            {
+                value(this, new FileDialogCompletedEventArgs(this));
+            }
+        }
+        remove
+        {
+            lock (_completionGate)
+            {
+                _completed -= value;
+            }
+        }
+    }
 
     /// <summary>
     /// The chosen paths, in UTF-8 order. <see langword="null"/> = the dialog failed
@@ -58,15 +108,28 @@ public sealed class FileDialogSession
 
     internal void Complete(string[]? fileNames, int filterIndex)
     {
-        FileNames = fileNames;
-        FilterIndex = Math.Max(0, filterIndex);
+        EventHandler<FileDialogCompletedEventArgs>? handlers;
+        lock (_completionGate)
+        {
+            if (_isCompleted)
+            {
+                return;
+            }
+
+            FileNames = fileNames;
+            FilterIndex = Math.Max(0, filterIndex);
+            _isCompleted = true;
+            handlers = _completed;
+            _completed = null;
+        }
+
         FreeNative();
-        Completed?.Invoke(this, new FileDialogCompletedEventArgs(this));
+        handlers?.Invoke(this, new FileDialogCompletedEventArgs(this));
     }
 
     /// <summary>Releases the pinned buffers and the self handle. Idempotent; safe to call from
     /// the dialog callback (the last native use).</summary>
-    private void FreeNative()
+    internal void FreeNative()
     {
         if (Interlocked.Exchange(ref _nativeFreed, 1) != 0)
         {
@@ -117,6 +180,11 @@ public static class SdlFileDialog
         string? initialDirectory,
         bool allowMany)
     {
+        if (kind is not (FileDialogKind.Open or FileDialogKind.Save or FileDialogKind.Folder))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown dialog kind.");
+        }
+
         var session = new FileDialogSession();
         session.Handle = GCHandle.Alloc(session);
 
