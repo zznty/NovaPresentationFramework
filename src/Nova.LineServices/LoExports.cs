@@ -1986,50 +1986,6 @@ public static class LoExports
 
 internal sealed unsafe class LoContext
 {
-    private delegate LsErr GetObjectHandlerInfoCallback(IntPtr pols, uint objectId, void* objectInfo);
-
-    private delegate LsErr InlineFormatCallback(
-        IntPtr pols,
-        Plsrun plsrun,
-        int lscpInline,
-        int currentPosition,
-        int rightMargin,
-        ref ObjDimNative pobjDim,
-        out int fFirstRealOnLine,
-        out int fPenPositionUsed,
-        out int breakBefore,
-        out int breakAfter);
-
-    private delegate LsErr InlineDrawCallback(
-        IntPtr pols,
-        Plsrun plsrun,
-        ref LSPOINT runOrigin,
-        LsTFlow textFlow,
-        int runWidth);
-
-    private delegate LsErr GetAutoNumberInfoCallback(
-        IntPtr pols,
-        ref LsKAlign alignment,
-        ref LsChp lschp,
-        ref IntPtr lsplsrun,
-        ref ushort addedChar,
-        ref LsChp lschpAddedChar,
-        ref IntPtr lsplsrunAddedChar,
-        ref int fWord95Model,
-        ref int offset,
-        ref int width);
-
-    private delegate LsErr DrawDecorationCallback(
-        IntPtr pols,
-        Plsrun plsrun,
-        uint type,
-        ref LSPOINT ptOrigin,
-        int length,
-        int thickness,
-        LsTFlow textFlow,
-        uint displayMode,
-        ref LSRECT clipRect);
-
     [StructLayout(LayoutKind.Sequential)]
     private struct InlineInitNative
     {
@@ -2046,8 +2002,8 @@ internal sealed unsafe class LoContext
         public int Dur;
     }
 
-    private InlineFormatCallback? _inlineFormat;
-    private InlineDrawCallback? _inlineDraw;
+    private IntPtr _inlineFormatPtr;
+    private IntPtr _inlineDrawPtr;
 
     internal LoContext(LsContextInfo info, LscbkRedefined callbacks)
     {
@@ -2095,26 +2051,18 @@ internal sealed unsafe class LoContext
             return;
         }
 
-        try
+        // Only call real code pointers (synthetic unit-test sentinels like 0x1234 are < 0x10000).
+        if ((nuint)Info.pfnGetObjectHandlerInfo < 0x10000)
         {
-            var getter = Marshal.GetDelegateForFunctionPointer<GetObjectHandlerInfoCallback>(Info.pfnGetObjectHandlerInfo);
-            InlineInitNative init = default;
-            if (getter(pols, 1u /* InlineObject */, &init) == LsErr.None)
-            {
-                if (init.PfnFormat != IntPtr.Zero)
-                {
-                    _inlineFormat = Marshal.GetDelegateForFunctionPointer<InlineFormatCallback>(init.PfnFormat);
-                }
-
-                if (init.PfnDraw != IntPtr.Zero)
-                {
-                    _inlineDraw = Marshal.GetDelegateForFunctionPointer<InlineDrawCallback>(init.PfnDraw);
-                }
-            }
+            return;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+
+        var getter = (delegate* unmanaged<IntPtr, uint, void*, LsErr>)Info.pfnGetObjectHandlerInfo;
+        InlineInitNative init = default;
+        if (getter(pols, 1u /* InlineObject */, &init) == LsErr.None)
         {
-            // Synthetic test contexts may supply sentinel pointers; keep inline handler unset.
+            _inlineFormatPtr = init.PfnFormat;
+            _inlineDrawPtr = init.PfnDraw;
         }
     }
 
@@ -2133,13 +2081,18 @@ internal sealed unsafe class LoContext
         refHeights = default;
         presHeights = default;
         err = LsErr.None;
-        if (_inlineFormat is null)
+        if (_inlineFormatPtr == IntPtr.Zero)
         {
             return false;
         }
 
+        var fn = (delegate* unmanaged<IntPtr, Plsrun, int, int, int, ObjDimNative*, int*, int*, int*, int*, LsErr>)_inlineFormatPtr;
         ObjDimNative dim = default;
-        err = _inlineFormat(pols, plsrun, lscpInline, currentPosition, rightMargin, ref dim, out _, out _, out _, out _);
+        int fFirst = 0;
+        int fPen = 0;
+        int brkBefore = 0;
+        int brkAfter = 0;
+        err = fn(pols, plsrun, lscpInline, currentPosition, rightMargin, &dim, &fFirst, &fPen, &brkBefore, &brkAfter);
         width = Math.Max(0, dim.Dur);
         refHeights = dim.HeightsRef;
         presHeights = dim.HeightsPres;
@@ -2149,12 +2102,17 @@ internal sealed unsafe class LoContext
     internal bool TryDrawInlineObject(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, LsTFlow flow, int width, out LsErr err)
     {
         err = LsErr.None;
-        if (_inlineDraw is null)
+        if (_inlineDrawPtr == IntPtr.Zero)
         {
             return false;
         }
 
-        err = _inlineDraw(pols, plsrun, ref origin, flow, width);
+        var fn = (delegate* unmanaged<IntPtr, Plsrun, LSPOINT*, LsTFlow, int, LsErr>)_inlineDrawPtr;
+        fixed (LSPOINT* pOrigin = &origin)
+        {
+            err = fn(pols, plsrun, pOrigin, flow, width);
+        }
+
         return true;
     }
 
@@ -2162,12 +2120,12 @@ internal sealed unsafe class LoContext
     {
         offset = 0;
         width = 0;
-        if (Info.pfnGetAutoNumberInfo == IntPtr.Zero)
+        if ((nuint)Info.pfnGetAutoNumberInfo < 0x10000)
         {
             return false;
         }
 
-        var cb = Marshal.GetDelegateForFunctionPointer<GetAutoNumberInfoCallback>(Info.pfnGetAutoNumberInfo);
+        var fn = (delegate* unmanaged<IntPtr, LsKAlign*, LsChp*, IntPtr*, ushort*, LsChp*, IntPtr*, int*, int*, int*, LsErr>)Info.pfnGetAutoNumberInfo;
         LsKAlign alignment = LsKAlign.lskalLeft;
         LsChp chp = default;
         IntPtr run = IntPtr.Zero;
@@ -2175,30 +2133,45 @@ internal sealed unsafe class LoContext
         LsChp addedChp = default;
         IntPtr addedRun = IntPtr.Zero;
         int fWord95 = 0;
-        return cb(pols, ref alignment, ref chp, ref run, ref addedChar, ref addedChp, ref addedRun, ref fWord95, ref offset, ref width) == LsErr.None;
+        int outOffset = 0;
+        int outWidth = 0;
+        LsErr rc = fn(pols, &alignment, &chp, &run, &addedChar, &addedChp, &addedRun, &fWord95, &outOffset, &outWidth);
+        offset = outOffset;
+        width = outWidth;
+        return rc == LsErr.None;
     }
 
     internal bool TryDrawUnderline(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, int length, LsTFlow flow, uint displayMode, ref LSRECT clipRect)
     {
-        if (Info.pfnDrawUnderline == IntPtr.Zero)
+        if ((nuint)Info.pfnDrawUnderline < 0x10000)
         {
             return false;
         }
 
-        var cb = Marshal.GetDelegateForFunctionPointer<DrawDecorationCallback>(Info.pfnDrawUnderline);
-        _ = cb(pols, plsrun, 1u, ref origin, length, 1, flow, displayMode, ref clipRect);
+        var fn = (delegate* unmanaged<IntPtr, Plsrun, uint, LSPOINT*, int, int, LsTFlow, uint, LSRECT*, LsErr>)Info.pfnDrawUnderline;
+        fixed (LSPOINT* pOrigin = &origin)
+        fixed (LSRECT* pClip = &clipRect)
+        {
+            _ = fn(pols, plsrun, 1u, pOrigin, length, 1, flow, displayMode, pClip);
+        }
+
         return true;
     }
 
     internal bool TryDrawStrikethrough(IntPtr pols, Plsrun plsrun, ref LSPOINT origin, int length, LsTFlow flow, uint displayMode, ref LSRECT clipRect)
     {
-        if (Info.pfnDrawStrikethrough == IntPtr.Zero)
+        if ((nuint)Info.pfnDrawStrikethrough < 0x10000)
         {
             return false;
         }
 
-        var cb = Marshal.GetDelegateForFunctionPointer<DrawDecorationCallback>(Info.pfnDrawStrikethrough);
-        _ = cb(pols, plsrun, 1u, ref origin, length, 1, flow, displayMode, ref clipRect);
+        var fn = (delegate* unmanaged<IntPtr, Plsrun, uint, LSPOINT*, int, int, LsTFlow, uint, LSRECT*, LsErr>)Info.pfnDrawStrikethrough;
+        fixed (LSPOINT* pOrigin = &origin)
+        fixed (LSRECT* pClip = &clipRect)
+        {
+            _ = fn(pols, plsrun, 1u, pOrigin, length, 1, flow, displayMode, pClip);
+        }
+
         return true;
     }
 }
