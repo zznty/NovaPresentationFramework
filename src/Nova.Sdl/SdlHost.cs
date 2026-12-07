@@ -576,6 +576,7 @@ public sealed class SdlHost : IDisposable
             (uint)EventType.WindowFocusLost => MapWindowEvent(raw.Window, SdlEventKind.WindowFocusLost),
             (uint)EventType.WindowExposed => MapWindowEvent(raw.Window, SdlEventKind.WindowExposed),
             (uint)EventType.WindowDisplayChanged => MapWindowEvent(raw.Window, SdlEventKind.WindowDisplayChanged),
+            (uint)EventType.WindowMouseLeave => MapWindowEvent(raw.Window, SdlEventKind.MouseLeft),
             (uint)EventType.MouseMotion => MapMouseEvent(raw.Motion),
             (uint)EventType.MouseButtonDown => MapButtonEvent(raw.Button, SdlEventKind.MouseButtonDown),
             (uint)EventType.MouseButtonUp => MapButtonEvent(raw.Button, SdlEventKind.MouseButtonUp),
@@ -630,14 +631,15 @@ public sealed class SdlHost : IDisposable
 
     private static SdlEvent MapWheelEvent(in MouseWheelEvent raw)
     {
-        // SDL wheel deltas are signed: Y > 0 scrolls up, Y < 0 scrolls down. Clamping the
-        // sign away made wheel-down indistinguishable from no scroll.
-        return new SdlEvent(SdlEventKind.MouseWheel, WindowFromId(raw.WindowID), new Point(raw.MouseX, raw.MouseY), new Vector(raw.X, raw.Y), default, 0, null);
+        // SDL wheel deltas are signed: Y > 0 scrolls up, Y < 0 scrolls down. When the
+        // compositor reports SDL_MOUSEWHEEL_FLIPPED (natural scrolling), invert both axes.
+        float sign = raw.Direction == MouseWheelDirection.Flipped ? -1f : 1f;
+        return new SdlEvent(SdlEventKind.MouseWheel, WindowFromId(raw.WindowID), new Point(raw.MouseX, raw.MouseY), new Vector(raw.X * sign, raw.Y * sign), default, 0, null);
     }
 
     private static SdlEvent MapKeyEvent(in KeyboardEvent raw, SdlEventKind kind)
     {
-        return new SdlEvent(kind, WindowFromId(raw.WindowID), Point.Origin, Vector.Zero, default, raw.Key, null, raw.Repeat != 0);
+        return new SdlEvent(kind, WindowFromId(raw.WindowID), Point.Origin, Vector.Zero, default, raw.Key, null, raw.Repeat != 0, (uint)raw.Scancode);
     }
 
     private static SdlEvent MapTextEvent(in TextInputEvent raw)

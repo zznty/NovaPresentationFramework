@@ -87,6 +87,7 @@ SERIES=(
     0063-linux-accent-color
     0064-linux-window-topmost-modal
     0065-linux-app-activation
+    0066-linux-mouse-deactivate-dnd-coords
 
 
 

@@ -16,6 +16,7 @@ public enum SdlEventKind
     WindowFocusLost,
     WindowExposed,
     WindowDisplayChanged,
+    MouseLeft,
     MouseMoved,
     MouseButtonDown,
     MouseButtonUp,

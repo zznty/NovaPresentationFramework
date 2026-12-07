@@ -613,6 +613,97 @@ public sealed partial class SdlHostTests
         Assert.Equal("file.txt", ev.Text);
         Assert.Equal(new Nova.Geometry.Point(12.5, 34.5), ev.Position);
     }
+
+    [Fact]
+    public void Poll_WindowMouseLeave_MapsToMouseLeft()
+    {
+        using SdlHost host = new();
+        using SdlWindow window = host.CreateWindow(new WindowOptions { Title = "Nova.Sdl.Tests", Hidden = true });
+        while (host.Poll(out _))
+        {
+        }
+
+        unsafe
+        {
+            var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Handle.Value);
+            var leave = new Silk.NET.SDL.Event
+            {
+                Window = new Silk.NET.SDL.WindowEvent
+                {
+                    Type = Silk.NET.SDL.EventType.WindowMouseLeave,
+                    WindowID = SdlApi.GetWindowID(sdlWindow)
+                }
+            };
+            Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref leave)));
+        }
+
+        Assert.True(host.Poll(out SdlEvent ev));
+        Assert.Equal(SdlEventKind.MouseLeft, ev.Kind);
+        Assert.Equal(window.Handle, ev.Window);
+    }
+
+    [Fact]
+    public void Poll_MouseWheelFlipped_InvertsDelta()
+    {
+        using SdlHost host = new();
+        using SdlWindow window = host.CreateWindow(new WindowOptions { Title = "Nova.Sdl.Tests", Hidden = true });
+        while (host.Poll(out _))
+        {
+        }
+
+        unsafe
+        {
+            var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Handle.Value);
+            var wheel = new Silk.NET.SDL.Event
+            {
+                Wheel = new Silk.NET.SDL.MouseWheelEvent
+                {
+                    Type = Silk.NET.SDL.EventType.MouseWheel,
+                    WindowID = SdlApi.GetWindowID(sdlWindow),
+                    X = 2f,
+                    Y = 1f,
+                    Direction = Silk.NET.SDL.MouseWheelDirection.Flipped
+                }
+            };
+            Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref wheel)));
+        }
+
+        Assert.True(host.Poll(out SdlEvent ev));
+        Assert.Equal(SdlEventKind.MouseWheel, ev.Kind);
+        Assert.Equal(-2.0, ev.Delta.X, 4);
+        Assert.Equal(-1.0, ev.Delta.Y, 4);
+    }
+
+    [Fact]
+    public void Poll_KeyEvent_PreservesHardwareScancode()
+    {
+        using SdlHost host = new();
+        using SdlWindow window = host.CreateWindow(new WindowOptions { Title = "Nova.Sdl.Tests", Hidden = true });
+        while (host.Poll(out _))
+        {
+        }
+
+        unsafe
+        {
+            var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Handle.Value);
+            var key = new Silk.NET.SDL.Event
+            {
+                Key = new Silk.NET.SDL.KeyboardEvent
+                {
+                    Type = Silk.NET.SDL.EventType.KeyDown,
+                    WindowID = SdlApi.GetWindowID(sdlWindow),
+                    Key = 'a',
+                    Scancode = Silk.NET.SDL.Scancode.ScancodeA
+                }
+            };
+            Assert.True(SdlApi.PushEvent(new Ref<Silk.NET.SDL.Event>(ref key)));
+        }
+
+        Assert.True(host.Poll(out SdlEvent ev));
+        Assert.Equal(SdlEventKind.KeyDown, ev.Kind);
+        Assert.Equal((uint)'a', ev.KeyScanCode);
+        Assert.Equal((uint)Silk.NET.SDL.Scancode.ScancodeA, ev.HardwareScanCode);
+    }
 }
 
 public sealed partial class SdlHostTests

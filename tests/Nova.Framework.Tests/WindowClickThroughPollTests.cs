@@ -29,10 +29,10 @@ public sealed partial class WindowTextBlockTests
     private static readonly SdlEventType[] UnmappedKinds =
     [
         SdlEventType.ClipboardUpdate,
-        SdlEventType.WindowPixelSizeChanged,
-        SdlEventType.WindowDisplayScaleChanged,
+        SdlEventType.MouseAdded,
+        SdlEventType.KeyboardAdded,
         SdlEventType.WindowMouseEnter,
-        SdlEventType.WindowMouseLeave
+        SdlEventType.WindowOccluded
     ];
 
     [Fact]

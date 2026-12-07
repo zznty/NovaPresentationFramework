@@ -1008,6 +1008,14 @@ public sealed partial class SdlPresentationSourceTests
         {
             return availableSize;
         }
+
+        protected override void OnRender(System.Windows.Media.DrawingContext drawingContext)
+        {
+            drawingContext.DrawRectangle(
+                System.Windows.Media.Brushes.Transparent,
+                null,
+                new System.Windows.Rect(0, 0, RenderSize.Width, RenderSize.Height));
+        }
     }
 
     [Fact]
@@ -1176,6 +1184,137 @@ public sealed partial class SdlPresentationSourceTests
             Sdl.MouseButton.None,
             0,
             null));
+    }
+
+    [Fact]
+    public void Dispatch_MouseLeft_ClearsMouseOverAndReportedButtons()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement();
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.MouseButtonDown,
+            WindowHandle.Invalid,
+            new Nova.Geometry.Point(16, 16),
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.Left,
+            0,
+            null));
+        Assert.Equal(MouseButtonState.Pressed, Mouse.LeftButton);
+        Assert.True(root.IsMouseOver);
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.MouseLeft,
+            WindowHandle.Invalid,
+            Nova.Geometry.Point.Origin,
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.None,
+            0,
+            null));
+
+        Assert.Equal(MouseButtonState.Released, Mouse.LeftButton);
+        Assert.False(root.IsMouseOver);
+    }
+
+    [Fact]
+    public void Dispatch_KeyDown_PassesHardwareScanCodeSeparatelyFromVirtualKey()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement { Focusable = true };
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        source.Dispatch(new SdlEvent(SdlEventKind.WindowFocusGained, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        _ = Keyboard.Focus(root);
+
+        int observedScanCode = -1;
+        Key observedKey = Key.None;
+        root.KeyDown += (_, e) =>
+        {
+            observedKey = e.Key;
+            observedScanCode = (int)(typeof(KeyEventArgs).GetProperty("ScanCode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(e) ?? -1);
+        };
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.KeyDown,
+            WindowHandle.Invalid,
+            Nova.Geometry.Point.Origin,
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.None,
+            (uint)'a',
+            null,
+            isRepeat: false,
+            hardwareScanCode: 4)); // SDL_SCANCODE_A
+
+        Assert.Equal(Key.A, observedKey);
+        Assert.Equal(4, observedScanCode);
+    }
+
+    [Fact]
+    public void Dispatch_TextEditingAndCommit_DrivesTextCompositionManager()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement { Focusable = true };
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        source.Dispatch(new SdlEvent(SdlEventKind.WindowFocusGained, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        _ = Keyboard.Focus(root);
+
+        List<string> started = [];
+        List<string> updated = [];
+        List<string> committed = [];
+        TextCompositionManager.AddTextInputStartHandler(root, (_, e) => started.Add(e.TextComposition.CompositionText));
+        TextCompositionManager.AddTextInputUpdateHandler(root, (_, e) => updated.Add(e.TextComposition.CompositionText));
+        root.TextInput += (_, e) => committed.Add(e.Text);
+
+        source.Dispatch(new SdlEvent(SdlEventKind.TextEditing, WindowHandle.Invalid, new Nova.Geometry.Point(0, 1), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, "n"));
+        source.Dispatch(new SdlEvent(SdlEventKind.TextEditing, WindowHandle.Invalid, new Nova.Geometry.Point(0, 2), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, "ni"));
+        source.Dispatch(new SdlEvent(SdlEventKind.TextInput, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, "你"));
+
+        Assert.Equal(["n"], started);
+        Assert.Equal(["ni"], updated);
+        Assert.Equal(["你"], committed);
+    }
+
+    [Fact]
+    public void Dispatch_DropTextAtHiDpi_ConvertsDevicePixelsToDip()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size * 2, Size * 2),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        source.CompositionTarget.ApplyScale(2.0);
+        var root = new TestDropElement { AllowDrop = true };
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        System.Windows.Point? droppedPos = null;
+        root.Drop += (_, e) => droppedPos = e.GetPosition(root);
+
+        source.Dispatch(new SdlEvent(SdlEventKind.DropBegin, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropPosition, WindowHandle.Invalid, new Nova.Geometry.Point(40, 60), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropText, WindowHandle.Invalid, new Nova.Geometry.Point(40, 60), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, "hidpi"));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropComplete, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+
+        Assert.NotNull(droppedPos);
+        Assert.Equal(20.0, droppedPos.Value.X, 1);
+        Assert.Equal(30.0, droppedPos.Value.Y, 1);
     }
 
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)

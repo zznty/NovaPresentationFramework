@@ -1,0 +1,57 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs
+index 59f1112..089de23 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs
+@@ -1493,6 +1493,11 @@
+                         if ((rawMouseInputReport.Actions & RawMouseActions.Deactivate) == RawMouseActions.Deactivate)
+                         {
+                             // Console.WriteLine("RawMouseActions.Deactivate");
++                            if (!OperatingSystem.IsWindows())
++                            {
++                                _reportedButtons = 0;
++                            }
++
+                             if (rawMouseInputReport.InputSource == _inputSource)
+                             {
+                                 Debug.Assert(_mouseOver == null, "_mouseOver should be null because we have called ChangeMouseOver(null) already.");
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/DragDropInterop.cs b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/DragDropInterop.cs
+index c9b1aa7..3427e42 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/DragDropInterop.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/DragDropInterop.cs
+@@ -28,18 +28,30 @@
+             ArgumentNullException.ThrowIfNull(files);
+ 
+             DependencyObject target = root.InputHitTest(position) as DependencyObject ?? root;
++            Point targetPosition = TranslateFromRoot(root, target, position);
+             // The OLE DataObject JIT-resolves System.Private.Windows.Core (absent on
+             // Linux — the 0034 trap); the synthetic drop carries a managed,
+             // OLE-free IDataObject instead.
+             IDataObject data = new FileDropDataObject(files);
+             const DragDropEffects effects = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
+ 
+-            Raise(target, DragDrop.PreviewDragEnterEvent, data, position, effects);
+-            Raise(target, DragDrop.DragEnterEvent, data, position, effects);
+-            Raise(target, DragDrop.PreviewDragOverEvent, data, position, effects);
+-            Raise(target, DragDrop.DragOverEvent, data, position, effects);
+-            Raise(target, DragDrop.PreviewDropEvent, data, position, effects);
+-            Raise(target, DragDrop.DropEvent, data, position, effects);
++            Raise(target, DragDrop.PreviewDragEnterEvent, data, targetPosition, effects);
++            Raise(target, DragDrop.DragEnterEvent, data, targetPosition, effects);
++            Raise(target, DragDrop.PreviewDragOverEvent, data, targetPosition, effects);
++            Raise(target, DragDrop.DragOverEvent, data, targetPosition, effects);
++            Raise(target, DragDrop.PreviewDropEvent, data, targetPosition, effects);
++            Raise(target, DragDrop.DropEvent, data, targetPosition, effects);
++        }
++
++        internal static Point TranslateFromRoot(UIElement root, DependencyObject target, Point rootPosition)
++        {
++            if (target == null || ReferenceEquals(target, root))
++            {
++                return rootPosition;
++            }
++
++            Point translated = InputElement.TranslatePoint(rootPosition, root, target, out bool ok);
++            return ok ? translated : rootPosition;
+         }
+ 
+         // The per-phase helpers below serve the managed intra-app drag loop

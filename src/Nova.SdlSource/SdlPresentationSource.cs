@@ -58,7 +58,8 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     private List<string>? _pendingDropFiles;
     private string? _pendingDropText;
     private Nova.Geometry.Point _lastDropPosition;
-    private IntraAppDragContext? _intraAppDrag;
+    private SdlTextComposition? _activeComposition;
+    private static IntraAppDragContext? s_activeIntraAppDrag;
 
     private DpiScale _currentDpiScale = new(1, 1);
 
@@ -122,7 +123,13 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     {
         var frame = new DispatcherFrame();
         var context = new IntraAppDragContext(this, root, dragSource, data, allowedEffects, frame);
-        _intraAppDrag = context;
+        s_activeIntraAppDrag = context;
+        bool captured = Frame.Window is not null && !Frame.Window.IsMouseCaptured;
+        if (captured)
+        {
+            Frame.Window!.CaptureMouse(true);
+        }
+
         try
         {
             // Re-enter the dispatcher message loop (the registered PumpStep) for
@@ -133,7 +140,15 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         }
         finally
         {
-            _intraAppDrag = null;
+            if (captured)
+            {
+                Frame.Window?.CaptureMouse(false);
+            }
+
+            if (ReferenceEquals(s_activeIntraAppDrag, context))
+            {
+                s_activeIntraAppDrag = null;
+            }
         }
     }
 
@@ -904,6 +919,12 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         // state from them without calling back into this provider.
         DisposedFlag = true;
 
+        CancelActiveComposition();
+        if (s_activeIntraAppDrag is { } activeDrag && ReferenceEquals(activeDrag.Source, this))
+        {
+            activeDrag.Cancel();
+        }
+
         // Report deactivation while the source can still be identified: MouseDevice
         // clears _inputSource and releases any capture held through this source. The
         // report is honored when this source is the active input source, and — after the
@@ -988,6 +1009,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 break;
             case SdlEventKind.WindowFocusLost:
                 IsActive = false;
+                CancelActiveComposition();
                 _ = DispatchMessageHook(WM_ACTIVATE, IntPtr.Zero, IntPtr.Zero);
                 if (Keyboard.PrimaryDevice.ActiveSource == this)
                 {
@@ -1001,6 +1023,24 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                         isSystemKey: false,
                         0,
                         IntPtr.Zero));
+                }
+
+                if (ReferenceEquals(Mouse.PrimaryDevice.ActiveSource, this))
+                {
+                    Report(new RawMouseInputReport(
+                        InputMode.Foreground,
+                        Environment.TickCount,
+                        this,
+                        RawMouseActions.Deactivate,
+                        0,
+                        0,
+                        0,
+                        IntPtr.Zero));
+                }
+
+                if (s_activeIntraAppDrag is { } focusLostDrag && Frame.Host?.HasKeyboardFocus() != true)
+                {
+                    focusLostDrag.Cancel();
                 }
 
                 // See WindowFocusGained: report deactivation only when NO window of this
@@ -1019,6 +1059,23 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 }
 
                 break;
+            case SdlEventKind.MouseLeft:
+                if (s_activeIntraAppDrag is null
+                    && Frame.Window?.IsMouseCaptured != true
+                    && ReferenceEquals(Mouse.PrimaryDevice.ActiveSource, this))
+                {
+                    Report(new RawMouseInputReport(
+                        InputMode.Foreground,
+                        Environment.TickCount,
+                        this,
+                        RawMouseActions.Deactivate,
+                        0,
+                        0,
+                        0,
+                        IntPtr.Zero));
+                }
+
+                break;
             case SdlEventKind.WindowDisplayChanged:
                 double scale = Frame.Window?.DisplayScale ?? 1.0;
                 if (Math.Abs(scale - _currentDpiScale.DpiScaleX) > double.Epsilon)
@@ -1031,11 +1088,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 CompositionTarget.ApplyScale(scale);
                 break;
             case SdlEventKind.MouseMoved:
-                if (_intraAppDrag is { } moveDrag)
+                if (s_activeIntraAppDrag is { } moveDrag)
                 {
                     // Mid-drag moves feed the drag loop, not the input pipeline
                     // (Windows: OLE consumes them the same way).
-                    moveDrag.OnMove(new System.Windows.Point(ev.Position.X, ev.Position.Y));
+                    moveDrag.OnMove(this, DevicePixelsToDip(ev.Position));
                     break;
                 }
 
@@ -1043,12 +1100,42 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.MouseButtonDown:
             case SdlEventKind.MouseButtonUp:
             case SdlEventKind.MouseWheel:
-                if (ev.Kind == SdlEventKind.MouseButtonUp && ev.MouseButton == Nova.Sdl.MouseButton.Left && _intraAppDrag is { } upDrag)
+                if (ev.Kind == SdlEventKind.MouseButtonUp && ev.MouseButton == Nova.Sdl.MouseButton.Left && s_activeIntraAppDrag is { } upDrag)
                 {
-                    upDrag.OnDrop(new System.Windows.Point(ev.Position.X, ev.Position.Y));
+                    upDrag.OnDrop(this, DevicePixelsToDip(ev.Position));
 
                     // Fall through: report the release so MouseDevice's button
                     // state stays honest after the drag loop consumed the moves.
+                }
+
+                if (ev.Kind == SdlEventKind.MouseWheel && ev.Delta.Y != 0 && ev.Delta.X != 0)
+                {
+                    // Diagonal scroll (touchpad): emit both vertical and horizontal reports so neither axis is lost.
+                    RawMouseActions vActions = RawMouseActions.AbsoluteMove | RawMouseActions.VerticalWheelRotate;
+                    if (!ReferenceEquals(Mouse.PrimaryDevice.ActiveSource, this))
+                    {
+                        vActions |= RawMouseActions.Activate;
+                    }
+
+                    Report(new RawMouseInputReport(
+                        InputMode.Foreground,
+                        Environment.TickCount,
+                        this,
+                        vActions,
+                        (int)ev.Position.X,
+                        (int)ev.Position.Y,
+                        (int)Math.Round(ev.Delta.Y * 120),
+                        IntPtr.Zero));
+                    Report(new RawMouseInputReport(
+                        InputMode.Foreground,
+                        Environment.TickCount,
+                        this,
+                        RawMouseActions.AbsoluteMove | RawMouseActions.HorizontalWheelRotate,
+                        (int)ev.Position.X,
+                        (int)ev.Position.Y,
+                        (int)Math.Round(ev.Delta.X * 120),
+                        IntPtr.Zero));
+                    break;
                 }
 
                 RawMouseActions actions = MapMouseActions(ev);
@@ -1073,7 +1160,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                     IntPtr.Zero));
                 break;
             case SdlEventKind.KeyDown:
-                if (_intraAppDrag is { } escapeDrag && ev.KeyScanCode == SdlKeyEscape)
+                if (s_activeIntraAppDrag is { } escapeDrag && ev.KeyScanCode == SdlKeyEscape)
                 {
                     escapeDrag.Cancel();
                     break;
@@ -1083,6 +1170,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.KeyUp:
                 {
                     int wpfKey = MapSdlKeyToWpfKey((int)ev.KeyScanCode);
+                    int scanCode = ev.HardwareScanCode != 0 ? (int)ev.HardwareScanCode : wpfKey;
                     bool isExtended = IsExtendedSdlKey((int)ev.KeyScanCode);
                     bool isSystem = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
                     Report(new RawKeyboardInputReport(
@@ -1090,7 +1178,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                         InputMode.Foreground,
                         Environment.TickCount,
                         ev.Kind == SdlEventKind.KeyDown ? RawKeyboardActions.KeyDown : RawKeyboardActions.KeyUp,
-                        wpfKey,
+                        scanCode,
                         isExtendedKey: isExtended,
                         isSystemKey: isSystem,
                         wpfKey,
@@ -1100,26 +1188,39 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.TextInput:
                 if (!string.IsNullOrEmpty(ev.Text))
                 {
-                    foreach (char ch in ev.Text)
+                    if (_activeComposition is not null)
                     {
-                        Report(new RawTextInputReport(
-                            this,
-                            InputMode.Foreground,
-                            Environment.TickCount,
-                            isDeadCharacter: false,
-                            isSystemCharacter: false,
-                            isControlCharacter: char.IsControl(ch),
-                            ch));
+                        SdlTextComposition committed = _activeComposition;
+                        _activeComposition = null;
+                        committed.Update(text: ev.Text, compositionText: string.Empty);
+                        _ = TextCompositionManager.CompleteComposition(committed);
+                    }
+                    else
+                    {
+                        foreach (char ch in ev.Text)
+                        {
+                            Report(new RawTextInputReport(
+                                this,
+                                InputMode.Foreground,
+                                Environment.TickCount,
+                                isDeadCharacter: false,
+                                isSystemCharacter: false,
+                                isControlCharacter: char.IsControl(ch),
+                                ch));
+                        }
                     }
                 }
 
                 break;
             case SdlEventKind.TextEditing:
-                TextEditing?.Invoke(this, new TextEditingEventArgs(
-                    ev.Text ?? string.Empty,
-                    (int)ev.Position.X,
-                    (int)ev.Position.Y));
-                break;
+                {
+                    string preedit = ev.Text ?? string.Empty;
+                    int start = (int)ev.Position.X;
+                    int length = (int)ev.Position.Y;
+                    TextEditing?.Invoke(this, new TextEditingEventArgs(preedit, start, length));
+                    HandleTextEditingComposition(preedit);
+                    break;
+                }
             case SdlEventKind.DropBegin:
                 _pendingDropFiles?.Clear();
                 _pendingDropText = null;
@@ -1134,19 +1235,21 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 break;
             case SdlEventKind.DropComplete:
                 // The compositor delivered a file or text drop: raise the WPF drag events at
-                // the drop position (patch 0047).
+                // the drop position in root DIPs (patch 0047).
                 if (CompositionTarget.RootVisual is System.Windows.UIElement dropRoot)
                 {
                     Nova.Geometry.Point rawPos = ev.Position != Nova.Geometry.Point.Origin ? ev.Position : _lastDropPosition;
-                    System.Windows.Point position = new(rawPos.X, rawPos.Y);
+                    System.Windows.Point dipPosition = DevicePixelsToDip(rawPos);
                     if (_pendingDropFiles is { Count: > 0 } files)
                     {
-                        MS.Internal.DragDropInterop.RaiseFileDrop(dropRoot, [.. files], position);
+                        MS.Internal.DragDropInterop.RaiseFileDrop(dropRoot, [.. files], dipPosition);
                     }
                     else if (!string.IsNullOrEmpty(_pendingDropText))
                     {
                         var textData = new TextDropDataObject(_pendingDropText);
-                        _ = MS.Internal.DragDropInterop.RaiseDrop(dropRoot, textData, position, DragDropEffects.Copy);
+                        DependencyObject target = dropRoot.InputHitTest(dipPosition) as DependencyObject ?? dropRoot;
+                        System.Windows.Point targetPosition = MS.Internal.DragDropInterop.TranslateFromRoot(dropRoot, target, dipPosition);
+                        _ = MS.Internal.DragDropInterop.RaiseDrop(target, textData, targetPosition, DragDropEffects.Copy);
                     }
                 }
 
@@ -1784,6 +1887,86 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             : (int)Math.Round(ev.Delta.Y * 120);
     }
 
+    private System.Windows.Point DevicePixelsToDip(Nova.Geometry.Point devicePoint)
+    {
+        return CompositionTarget.TransformFromDevice.Transform(new System.Windows.Point(devicePoint.X, devicePoint.Y));
+    }
+
+    private void HandleTextEditingComposition(string preedit)
+    {
+        IInputElement? target = Keyboard.FocusedElement ?? CompositionTarget.RootVisual as IInputElement;
+        if (target is null)
+        {
+            CancelActiveComposition();
+            return;
+        }
+
+        if (string.IsNullOrEmpty(preedit))
+        {
+            CancelActiveComposition();
+            return;
+        }
+
+        UpdateTextInputAreaForElement(target as System.Windows.UIElement);
+        if (_activeComposition is null)
+        {
+            var composition = new SdlTextComposition(InputManager.Current, target, preedit);
+            _activeComposition = composition;
+            _ = TextCompositionManager.StartComposition(composition);
+        }
+        else
+        {
+            _activeComposition.Update(text: string.Empty, compositionText: preedit);
+            _ = TextCompositionManager.UpdateComposition(_activeComposition);
+        }
+    }
+
+    private void CancelActiveComposition()
+    {
+        if (_activeComposition is null)
+        {
+            return;
+        }
+
+        SdlTextComposition active = _activeComposition;
+        _activeComposition = null;
+        active.Update(text: string.Empty, compositionText: string.Empty);
+        _ = TextCompositionManager.CompleteComposition(active);
+    }
+
+    private void UpdateTextInputAreaForElement(System.Windows.UIElement? element)
+    {
+        if (element is null || CompositionTarget.RootVisual is not System.Windows.UIElement root || !root.IsAncestorOf(element))
+        {
+            return;
+        }
+
+        System.Windows.Point topLeftDip = element.TranslatePoint(new System.Windows.Point(0, 0), root);
+        System.Windows.Point bottomRightDip = element.TranslatePoint(new System.Windows.Point(element.RenderSize.Width, element.RenderSize.Height), root);
+        System.Windows.Point topLeftPx = CompositionTarget.TransformToDevice.Transform(topLeftDip);
+        System.Windows.Point bottomRightPx = CompositionTarget.TransformToDevice.Transform(bottomRightDip);
+        int x = (int)Math.Round(topLeftPx.X);
+        int y = (int)Math.Round(topLeftPx.Y);
+        int w = Math.Max(1, (int)Math.Round(bottomRightPx.X - topLeftPx.X));
+        int h = Math.Max(1, (int)Math.Round(bottomRightPx.Y - topLeftPx.Y));
+        SetTextInputArea(x, y, w, h, 0);
+    }
+
+    private sealed class SdlTextComposition : TextComposition
+    {
+        internal SdlTextComposition(InputManager inputManager, IInputElement source, string compositionText)
+            : base(inputManager, source, string.Empty, TextCompositionAutoComplete.Off)
+        {
+            CompositionText = compositionText;
+        }
+
+        internal void Update(string text, string compositionText)
+        {
+            Text = text;
+            CompositionText = compositionText;
+        }
+    }
+
     /// <summary>
     /// The state of one managed intra-app drag (DragDrop.DoDragDrop on Linux).
     /// Tracks the hit-tested target, negotiates effects through the routed
@@ -1797,6 +1980,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
         private readonly IDataObject _data;
         private readonly DragDropEffects _allowedEffects;
         private readonly DispatcherFrame _frame;
+        private System.Windows.UIElement? _targetRoot;
         private DependencyObject? _target;
         private bool _entered;
         private bool _completed;
@@ -1812,9 +1996,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             Effect = allowedEffects;
         }
 
+        internal SdlPresentationSource Source => _source;
+
         internal DragDropEffects Effect { get; private set; }
 
-        internal void OnMove(System.Windows.Point position)
+        internal void OnMove(SdlPresentationSource pointerSource, System.Windows.Point rootDipPosition)
         {
             // The pump drains the queue in batches: after a cancel/drop completes
             // the frame, a same-batch trailing event must not re-enter the loop.
@@ -1847,21 +2033,27 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 return;
             }
 
-            DependencyObject target = _root.InputHitTest(position) as DependencyObject ?? _root;
+            System.Windows.UIElement hitRoot = pointerSource.CompositionTarget.RootVisual as System.Windows.UIElement ?? _root;
+            DependencyObject target = hitRoot.InputHitTest(rootDipPosition) as DependencyObject ?? hitRoot;
+            System.Windows.Point targetPosition = MS.Internal.DragDropInterop.TranslateFromRoot(hitRoot, target, rootDipPosition);
             if (!ReferenceEquals(target, _target))
             {
                 if (_target is not null)
                 {
-                    MS.Internal.DragDropInterop.RaiseDragLeave(_target, _data, position, Effect);
+                    System.Windows.Point leavePos = _targetRoot is not null
+                        ? MS.Internal.DragDropInterop.TranslateFromRoot(_targetRoot, _target, rootDipPosition)
+                        : new System.Windows.Point(0, 0);
+                    MS.Internal.DragDropInterop.RaiseDragLeave(_target, _data, leavePos, Effect);
                 }
 
+                _targetRoot = hitRoot;
                 _target = target;
-                Effect = MS.Internal.DragDropInterop.RaiseDragEnter(target, _data, position, _allowedEffects);
+                Effect = MS.Internal.DragDropInterop.RaiseDragEnter(target, _data, targetPosition, _allowedEffects);
                 _entered = true;
             }
             else if (_entered)
             {
-                Effect = MS.Internal.DragDropInterop.RaiseDragOver(target, _data, position, Effect);
+                Effect = MS.Internal.DragDropInterop.RaiseDragOver(target, _data, targetPosition, Effect);
             }
 
             RaiseGiveFeedback();
@@ -1905,7 +2097,7 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             }
         }
 
-        internal void OnDrop(System.Windows.Point position)
+        internal void OnDrop(SdlPresentationSource pointerSource, System.Windows.Point rootDipPosition)
         {
             if (_completed)
             {
@@ -1914,22 +2106,28 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
             _completed = true;
             Mouse.UpdateCursor();
-            DependencyObject target = _root.InputHitTest(position) as DependencyObject ?? _root;
+            System.Windows.UIElement hitRoot = pointerSource.CompositionTarget.RootVisual as System.Windows.UIElement ?? _root;
+            DependencyObject target = hitRoot.InputHitTest(rootDipPosition) as DependencyObject ?? hitRoot;
+            System.Windows.Point targetPosition = MS.Internal.DragDropInterop.TranslateFromRoot(hitRoot, target, rootDipPosition);
             if (!ReferenceEquals(target, _target))
             {
                 if (_target is not null)
                 {
-                    MS.Internal.DragDropInterop.RaiseDragLeave(_target, _data, position, Effect);
+                    System.Windows.Point leavePos = _targetRoot is not null
+                        ? MS.Internal.DragDropInterop.TranslateFromRoot(_targetRoot, _target, rootDipPosition)
+                        : new System.Windows.Point(0, 0);
+                    MS.Internal.DragDropInterop.RaiseDragLeave(_target, _data, leavePos, Effect);
                 }
 
+                _targetRoot = hitRoot;
                 _target = target;
-                Effect = MS.Internal.DragDropInterop.RaiseDragEnter(target, _data, position, _allowedEffects);
+                Effect = MS.Internal.DragDropInterop.RaiseDragEnter(target, _data, targetPosition, _allowedEffects);
                 _entered = true;
             }
 
             if (_entered && _target is not null)
             {
-                Effect = MS.Internal.DragDropInterop.RaiseDrop(_target, _data, position, Effect);
+                Effect = MS.Internal.DragDropInterop.RaiseDrop(_target, _data, targetPosition, Effect);
             }
 
             _frame.Continue = false;

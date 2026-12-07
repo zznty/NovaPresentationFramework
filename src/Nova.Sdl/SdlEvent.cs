@@ -12,7 +12,8 @@ public readonly struct SdlEvent(
     MouseButton mouseButton,
     uint keyScanCode,
     string? text,
-    bool isRepeat = false) : IEquatable<SdlEvent>
+    bool isRepeat = false,
+    uint hardwareScanCode = 0) : IEquatable<SdlEvent>
 {
     public SdlEventKind Kind { get; } = kind;
     public WindowHandle Window { get; } = window;
@@ -22,6 +23,7 @@ public readonly struct SdlEvent(
     public uint KeyScanCode { get; } = keyScanCode;
     public string? Text { get; } = text;
     public bool IsRepeat { get; } = isRepeat;
+    public uint HardwareScanCode { get; } = hardwareScanCode;
 
     public static SdlEvent Quit()
     {
@@ -37,7 +39,8 @@ public readonly struct SdlEvent(
             && MouseButton == other.MouseButton
             && KeyScanCode == other.KeyScanCode
             && Text == other.Text
-            && IsRepeat == other.IsRepeat;
+            && IsRepeat == other.IsRepeat
+            && HardwareScanCode == other.HardwareScanCode;
     }
 
     public override bool Equals(object? obj)
@@ -47,7 +50,17 @@ public readonly struct SdlEvent(
 
     public override int GetHashCode()
     {
-        return HashCode.Combine(Kind, Window, Position, Delta, MouseButton, KeyScanCode, Text, IsRepeat);
+        var hash = new HashCode();
+        hash.Add(Kind);
+        hash.Add(Window);
+        hash.Add(Position);
+        hash.Add(Delta);
+        hash.Add(MouseButton);
+        hash.Add(KeyScanCode);
+        hash.Add(Text);
+        hash.Add(IsRepeat);
+        hash.Add(HardwareScanCode);
+        return hash.ToHashCode();
     }
 
     public static bool operator ==(SdlEvent left, SdlEvent right)

@@ -322,6 +322,11 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0066-linux-mouse-deactivate-dnd-coords.patch` — Clear Linux mouse button state on Deactivate and translate drop coordinates from root DIP to target DIP.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Input/MouseDevice.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationCore/MS/internal/DragDropInterop.cs`, generated against the intermediate state after 0065-linux-app-activation.
+
 - `0065-linux-app-activation.patch` — Route SdlPresentationSource.AppActivationChanged into Application.WmActivateApp on Linux.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Application.cs`, generated against the intermediate state after 0064-linux-window-topmost-modal.
