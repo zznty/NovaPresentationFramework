@@ -9,6 +9,7 @@
     <Project Path="src/Nova.Geometry2D/Nova.Geometry2D.csproj" />
     <Project Path="src/Nova.HarfBuzz/Nova.HarfBuzz.csproj" />
     <Project Path="src/Nova.Host/Nova.Host.csproj" />
+    <Project Path="src/Nova.Hunspell/Nova.Hunspell.csproj" />
     <Project Path="src/Nova.Imaging/Nova.Imaging.csproj" />
     <Project Path="src/Nova.LineServices/Nova.LineServices.csproj" />
     <Project Path="src/Nova.Mil/Nova.Mil.csproj" />
@@ -32,7 +33,6 @@
     <Project Path="tests/Nova.Geometry.Tests/Nova.Geometry.Tests.csproj" />
     <Project Path="tests/Nova.Imaging.Tests/Nova.Imaging.Tests.csproj" />
     <Project Path="tests/Nova.Hunspell.Tests/Nova.Hunspell.Tests.csproj" />
-    <Project Path="src/Nova.Hunspell/Nova.Hunspell.csproj" />
     <Project Path="tests/Nova.Geometry2D.Tests/Nova.Geometry2D.Tests.csproj" />
     <Project Path="tests/Nova.HarfBuzz.Tests/Nova.HarfBuzz.Tests.csproj" />
     <Project Path="tests/Nova.Host.Tests/Nova.Host.Tests.csproj" />

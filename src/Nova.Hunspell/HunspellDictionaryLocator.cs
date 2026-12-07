@@ -19,11 +19,37 @@ public static class HunspellDictionaryLocator
         ArgumentNullException.ThrowIfNull(cultureName);
 
         var searchRoots = new List<string>();
+        string? xdgDataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgDataHome))
+        {
+            AddIfExists(searchRoots, Path.Combine(xdgDataHome, "hunspell"));
+        }
+
+        AddIfExists(searchRoots, "~/.local/share/hunspell");
+
+        string? xdgDataDirs = Environment.GetEnvironmentVariable("XDG_DATA_DIRS");
+        if (!string.IsNullOrWhiteSpace(xdgDataDirs))
+        {
+            foreach (string dir in xdgDataDirs.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                AddIfExists(searchRoots, Path.Combine(dir, "hunspell"));
+                AddIfExists(searchRoots, Path.Combine(dir, "myspell", "dicts"));
+            }
+        }
+
         AddIfExists(searchRoots, "/usr/share/hunspell");
         AddIfExists(searchRoots, "/usr/share/myspell/dicts");
         AddIfExists(searchRoots, "/usr/share/myspell");
         AddIfExists(searchRoots, "/usr/local/share/hunspell");
-        AddIfExists(searchRoots, "~/.local/share/hunspell");
+
+        const string libreOfficeExt = "/usr/share/libreoffice/share/extensions";
+        if (Directory.Exists(libreOfficeExt))
+        {
+            foreach (string ext in Directory.EnumerateDirectories(libreOfficeExt, "dict-*"))
+            {
+                AddIfExists(searchRoots, ext);
+            }
+        }
 
         // Culture hierarchy: en-US -> en -> the bare name without the region.
         var names = new List<string>();

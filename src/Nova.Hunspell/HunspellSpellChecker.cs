@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using JetBrains.Annotations;
 
 namespace Nova.Hunspell;
@@ -12,17 +13,56 @@ namespace Nova.Hunspell;
 /// files are missing.
 /// </summary>
 [PublicAPI]
-public sealed partial class HunspellSpellChecker : IDisposable
+public sealed unsafe partial class HunspellSpellChecker : IDisposable
 {
     private const string NativeLibrary = "hunspell-1.7";
 
+    private readonly Lock _gate = new();
+    private readonly Encoding _encoding;
+    private readonly bool _isUtf8;
     private IntPtr _handle;
     private bool _disposed;
 
     private HunspellSpellChecker(IntPtr handle)
     {
         _handle = handle;
+        _encoding = ResolveDictionaryEncoding(handle);
+        _isUtf8 = _encoding.CodePage == Encoding.UTF8.CodePage;
     }
+
+    private static Encoding ResolveDictionaryEncoding(IntPtr handle)
+    {
+        try
+        {
+            IntPtr encPtr = HunspellGetDicEncoding(handle);
+            string? name = encPtr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(encPtr);
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                if (name.Equals("UTF-8", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("UTF8", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Encoding.UTF8;
+                }
+
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                return Encoding.GetEncoding(name);
+            }
+        }
+        catch (ArgumentException)
+        {
+        }
+        catch (NotSupportedException)
+        {
+        }
+        catch (EntryPointNotFoundException)
+        {
+        }
+
+        return Encoding.UTF8;
+    }
+
+    /// <summary>The character encoding declared by the loaded dictionary (UTF-8 by default).</summary>
+    public Encoding DictionaryEncoding => _encoding;
 
     /// <summary>
     /// Creates a Hunspell instance from the given affix/dictionary file paths, or
@@ -60,52 +100,155 @@ public sealed partial class HunspellSpellChecker : IDisposable
     /// <summary>True when the word is spelled correctly in this dictionary.</summary>
     public bool Spell(string word)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(word);
-        return HunspellSpell(_handle, word) != 0;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_isUtf8)
+            {
+                return HunspellSpell(_handle, word) != 0;
+            }
+
+            byte[] encoded = EncodeNullTerminated(word);
+            fixed (byte* ptr = encoded)
+            {
+                return HunspellSpellBytes(_handle, ptr) != 0;
+            }
+        }
+    }
+
+    /// <summary>Adds a word to the runtime dictionary (personal/custom lexicon).</summary>
+    public bool Add(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_isUtf8)
+            {
+                return HunspellAdd(_handle, word) == 0;
+            }
+
+            byte[] encoded = EncodeNullTerminated(word);
+            fixed (byte* ptr = encoded)
+            {
+                return HunspellAddBytes(_handle, ptr) == 0;
+            }
+        }
+    }
+
+    /// <summary>Removes a word from the runtime dictionary.</summary>
+    public bool Remove(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_isUtf8)
+            {
+                return HunspellRemove(_handle, word) == 0;
+            }
+
+            byte[] encoded = EncodeNullTerminated(word);
+            fixed (byte* ptr = encoded)
+            {
+                return HunspellRemoveBytes(_handle, ptr) == 0;
+            }
+        }
     }
 
     /// <summary>The correction suggestions for a misspelled word (empty when none).</summary>
     public IReadOnlyList<string> Suggest(string word)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(word);
-
-        var suggestions = new List<string>();
-        int count = HunspellSuggest(_handle, out IntPtr list, word);
-        if (count > 0 && list != IntPtr.Zero)
+        lock (_gate)
         {
-            for (int i = 0; i < count; i++)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            var suggestions = new List<string>();
+            IntPtr list;
+            int count;
+            if (_isUtf8)
             {
-                IntPtr entry = Marshal.ReadIntPtr(list, i * IntPtr.Size);
-                string? text = Marshal.PtrToStringUTF8(entry);
-                if (text is not null)
+                count = HunspellSuggest(_handle, out list, word);
+            }
+            else
+            {
+                byte[] encoded = EncodeNullTerminated(word);
+                fixed (byte* ptr = encoded)
                 {
-                    suggestions.Add(text);
+                    count = HunspellSuggestBytes(_handle, out list, ptr);
                 }
             }
-        }
 
-        if (list != IntPtr.Zero)
+            if (count > 0 && list != IntPtr.Zero)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr entry = Marshal.ReadIntPtr(list, i * IntPtr.Size);
+                    string? text = DecodeEntry(entry);
+                    if (text is not null)
+                    {
+                        suggestions.Add(text);
+                    }
+                }
+            }
+
+            if (list != IntPtr.Zero)
+            {
+                HunspellFreeList(_handle, ref list, count);
+            }
+
+            return suggestions;
+        }
+    }
+
+    private byte[] EncodeNullTerminated(string word)
+    {
+        int count = _encoding.GetByteCount(word);
+        byte[] buffer = new byte[count + 1];
+        _ = _encoding.GetBytes(word, 0, word.Length, buffer, 0);
+        buffer[count] = 0;
+        return buffer;
+    }
+
+    private string? DecodeEntry(IntPtr entry)
+    {
+        if (entry == IntPtr.Zero)
         {
-            HunspellFreeList(_handle, ref list, count);
+            return null;
         }
 
-        return suggestions;
+        if (_isUtf8)
+        {
+            return Marshal.PtrToStringUTF8(entry);
+        }
+
+        byte* p = (byte*)entry;
+        int len = 0;
+        while (p[len] != 0)
+        {
+            len++;
+        }
+
+        return _encoding.GetString(p, len);
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        if (_handle != IntPtr.Zero)
-        {
-            HunspellDestroy(_handle);
-            _handle = IntPtr.Zero;
+            _disposed = true;
+            if (_handle != IntPtr.Zero)
+            {
+                HunspellDestroy(_handle);
+                _handle = IntPtr.Zero;
+            }
         }
     }
 
@@ -117,9 +260,33 @@ public sealed partial class HunspellSpellChecker : IDisposable
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial void HunspellDestroy(IntPtr handle);
 
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_get_dic_encoding")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial IntPtr HunspellGetDicEncoding(IntPtr handle);
+
     [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_spell", StringMarshalling = StringMarshalling.Utf8)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int HunspellSpell(IntPtr handle, string word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_spell")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellSpellBytes(IntPtr handle, byte* word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_add", StringMarshalling = StringMarshalling.Utf8)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellAdd(IntPtr handle, string word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_add")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellAddBytes(IntPtr handle, byte* word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_remove", StringMarshalling = StringMarshalling.Utf8)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellRemove(IntPtr handle, string word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_remove")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellRemoveBytes(IntPtr handle, byte* word);
 
     // The native Hunspell_suggest takes char*** — the ADDRESS of a slot the native
     // writes the string-array pointer into; Hunspell_free_list takes the SAME slot
@@ -128,6 +295,10 @@ public sealed partial class HunspellSpellChecker : IDisposable
     [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_suggest", StringMarshalling = StringMarshalling.Utf8)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int HunspellSuggest(IntPtr handle, out IntPtr list, string word);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_suggest")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int HunspellSuggestBytes(IntPtr handle, out IntPtr list, byte* word);
 
     [LibraryImport(NativeLibrary, EntryPoint = "Hunspell_free_list")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

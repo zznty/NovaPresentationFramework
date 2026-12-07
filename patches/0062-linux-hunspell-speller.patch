@@ -1,0 +1,309 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj
+index c474070..fccc4cc 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj
+@@ -994,6 +994,7 @@
+     <Compile Include="System\Windows\Documents\Speller.cs" />
+     <Compile Include="System\Windows\Documents\SpellerError.cs" />
+     <Compile Include="System\Windows\Documents\SpellerHighlightLayer.cs" />
++    <Compile Include="System\Windows\Documents\HunspellSpellerInterop.cs" />
+     <Compile Include="System\Windows\Documents\SpellerInteropBase.cs" />
+     <Compile Include="System\Windows\Documents\SpellerStatusTable.cs" />
+     <Compile Include="System\Windows\Documents\SplayTreeNode.cs" />
+@@ -1384,6 +1385,7 @@
+     <ProjectReference Include="$(WpfSourceDir)PresentationCore\PresentationCore.csproj" />
+     <ProjectReference Include="..\..\..\..\..\..\src\Nova.SdlSource\Nova.SdlSource.csproj" />
+     <ProjectReference Include="..\..\..\..\..\..\src\Nova.Pts\Nova.Pts.csproj" />
++    <ProjectReference Include="..\..\..\..\..\..\src\Nova.Hunspell\Nova.Hunspell.csproj" />
+     <ProjectReference Include="$(WpfSourceDir)System.Xaml\System.Xaml.csproj" />
+     <ProjectReference Include="$(WpfSourceDir)WindowsBase\WindowsBase.csproj" />
+     <ProjectReference Include="$(WpfSourceDir)UIAutomation\UIAutomationTypes\UIAutomationTypes.csproj" />
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/SpellerInteropBase.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/SpellerInteropBase.cs
+index 03a6158..f9f93c7 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/SpellerInteropBase.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/SpellerInteropBase.cs
+@@ -105,6 +105,11 @@
+ 
+         public static SpellerInteropBase CreateInstance()
+         {
++            if (!OperatingSystem.IsWindows())
++            {
++                return new HunspellSpellerInterop();
++            }
++
+             SpellerInteropBase spellerInterop = null;
+ 
+             bool winRTSupport = false;
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs
+new file mode 100644
+index 0000000..695cac0
+--- /dev/null
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs
+@@ -0,0 +1,267 @@
++// Licensed to the .NET Foundation under one or more agreements.
++// The .NET Foundation licenses this file to you under the MIT license.
++
++using System.Collections.Generic;
++using System.Globalization;
++using System.IO;
++using System.Windows.Controls;
++using Nova.Hunspell;
++
++namespace System.Windows.Documents
++{
++    /// <summary>
++    /// Linux <see cref="SpellerInteropBase"/> backed by <see cref="Nova.Hunspell"/>
++    /// (system <c>libhunspell-1.7</c> + system/XDG dictionaries + custom user lexicons).
++    /// </summary>
++    internal sealed class HunspellSpellerInterop : SpellerInteropBase
++    {
++        private readonly Dictionary<string, HunspellSpellChecker> _checkers = new(StringComparer.OrdinalIgnoreCase);
++        private readonly List<HashSet<string>> _customLexicons = [];
++        private CultureInfo _culture = CultureInfo.CurrentCulture;
++        private SpellerMode _mode = SpellerMode.None;
++        private bool _disposed;
++
++        public override void Dispose()
++        {
++            Dispose(true);
++            GC.SuppressFinalize(this);
++        }
++
++        protected override void Dispose(bool disposing)
++        {
++            if (_disposed)
++            {
++                return;
++            }
++
++            _disposed = true;
++            if (disposing)
++            {
++                foreach (HunspellSpellChecker checker in _checkers.Values)
++                {
++                    checker?.Dispose();
++                }
++
++                _checkers.Clear();
++                _customLexicons.Clear();
++            }
++        }
++
++        internal override void SetLocale(CultureInfo culture)
++        {
++            _culture = culture ?? CultureInfo.CurrentCulture;
++            _ = GetOrLoadChecker(_culture);
++        }
++
++        internal override SpellerMode Mode
++        {
++            set => _mode = value;
++        }
++
++        internal override bool MultiWordMode
++        {
++            set { }
++        }
++
++        internal override void SetReformMode(CultureInfo culture, SpellingReform spellingReform)
++        {
++            _ = culture;
++            _ = spellingReform;
++        }
++
++        internal override bool CanSpellCheck(CultureInfo culture)
++        {
++            if (culture == null)
++            {
++                return false;
++            }
++
++            return GetOrLoadChecker(culture) != null || _customLexicons.Count > 0;
++        }
++
++        internal override object LoadDictionary(string lexiconFilePath)
++        {
++            var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++            if (!string.IsNullOrEmpty(lexiconFilePath) && File.Exists(lexiconFilePath))
++            {
++                foreach (string raw in File.ReadLines(lexiconFilePath))
++                {
++                    string word = raw.Trim();
++                    if (word.Length > 0 && !word.StartsWith("#", StringComparison.Ordinal))
++                    {
++                        words.Add(word);
++                    }
++                }
++            }
++
++            _customLexicons.Add(words);
++            return words;
++        }
++
++        internal override object LoadDictionary(Uri item, string trustedFolder)
++        {
++            _ = trustedFolder;
++            if (item != null && item.IsFile)
++            {
++                return LoadDictionary(item.LocalPath);
++            }
++
++            return LoadDictionary(string.Empty);
++        }
++
++        internal override void UnloadDictionary(object dictionary)
++        {
++            if (dictionary is HashSet<string> words)
++            {
++                _customLexicons.Remove(words);
++            }
++        }
++
++        internal override void ReleaseAllLexicons()
++        {
++            _customLexicons.Clear();
++        }
++
++        internal override int EnumTextSegments(
++            char[] text,
++            int count,
++            EnumSentencesCallback sentenceCallback,
++            EnumTextSegmentsCallback segmentCallback,
++            object data)
++        {
++            if (text == null || count <= 0)
++            {
++                return 0;
++            }
++
++            int length = Math.Min(count, text.Length);
++            string source = new string(text, 0, length);
++            HunspellSpellChecker checker = GetOrLoadChecker(_culture);
++            bool checkSpelling = (_mode & SpellerMode.SpellingErrors) != 0;
++            bool includeSuggestions = (_mode & SpellerMode.Suggestions) != 0;
++
++            var segments = new List<ISpellerSegment>();
++            int i = 0;
++            while (i < length)
++            {
++                while (i < length && !IsWordChar(source[i]))
++                {
++                    i++;
++                }
++
++                int start = i;
++                while (i < length && (IsWordChar(source[i]) || (source[i] == '\'' && i + 1 < length && IsWordChar(source[i + 1]))))
++                {
++                    i++;
++                }
++
++                if (i > start)
++                {
++                    string word = source.Substring(start, i - start);
++                    bool isClean = !checkSpelling || IsWordCorrect(checker, word);
++                    segments.Add(new HunspellSegment(source, start, i - start, word, isClean, includeSuggestions ? checker : null));
++                }
++            }
++
++            if (segmentCallback != null)
++            {
++                foreach (ISpellerSegment seg in segments)
++                {
++                    if (!segmentCallback(seg, data))
++                    {
++                        break;
++                    }
++                }
++            }
++
++            if (sentenceCallback != null)
++            {
++                _ = sentenceCallback(new HunspellSentence(segments, length), data);
++            }
++
++            return segments.Count;
++        }
++
++        private bool IsWordCorrect(HunspellSpellChecker checker, string word)
++        {
++            foreach (HashSet<string> lex in _customLexicons)
++            {
++                if (lex.Contains(word))
++                {
++                    return true;
++                }
++            }
++
++            return checker == null || checker.Spell(word);
++        }
++
++        private HunspellSpellChecker GetOrLoadChecker(CultureInfo culture)
++        {
++            string key = culture?.Name ?? string.Empty;
++            if (_checkers.TryGetValue(key, out HunspellSpellChecker existing))
++            {
++                return existing;
++            }
++
++            HunspellSpellChecker loaded = null;
++            if (!string.IsNullOrEmpty(key) &&
++                HunspellDictionaryLocator.TryLocate(key, out string affix, out string dic))
++            {
++                loaded = HunspellSpellChecker.TryLoad(affix, dic);
++            }
++
++            _checkers[key] = loaded;
++            return loaded;
++        }
++
++        private static bool IsWordChar(char c) => char.IsLetter(c);
++
++        private sealed class Range(int start, int length) : ITextRange
++        {
++            public int Start { get; } = start;
++            public int Length { get; } = length;
++        }
++
++        private sealed class HunspellSegment(
++            string source,
++            int start,
++            int length,
++            string text,
++            bool isClean,
++            HunspellSpellChecker suggestionChecker) : ISpellerSegment
++        {
++            private IReadOnlyList<string> _suggestions;
++
++            public string SourceString { get; } = source;
++            public IReadOnlyList<ISpellerSegment> SubSegments { get; } = Array.Empty<ISpellerSegment>();
++            public ITextRange TextRange { get; } = new Range(start, length);
++            public string Text { get; } = text;
++            public bool IsClean { get; } = isClean;
++
++            public IReadOnlyList<string> Suggestions
++            {
++                get
++                {
++                    if (_suggestions == null)
++                    {
++                        _suggestions = !IsClean && suggestionChecker != null
++                            ? suggestionChecker.Suggest(Text)
++                            : Array.Empty<string>();
++                    }
++
++                    return _suggestions;
++                }
++            }
++
++            public void EnumSubSegments(EnumTextSegmentsCallback segmentCallback, object data)
++            {
++            }
++        }
++
++        private sealed class HunspellSentence(IReadOnlyList<ISpellerSegment> segments, int endOffset) : ISpellerSentence
++        {
++            public IReadOnlyList<ISpellerSegment> Segments { get; } = segments;
++            public int EndOffset { get; } = endOffset;
++        }
++    }
++}

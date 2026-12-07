@@ -117,6 +117,7 @@
     <ProjectReference Include="..\..\src\Nova.Geometry2D\Nova.Geometry2D.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\Nova.HarfBuzz\Nova.HarfBuzz.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\Nova.Host\Nova.Host.csproj" PrivateAssets="all" />
+    <ProjectReference Include="..\..\src\Nova.Hunspell\Nova.Hunspell.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\Nova.Imaging\Nova.Imaging.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\Nova.LineServices\Nova.LineServices.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\Nova.Mil\Nova.Mil.csproj" PrivateAssets="all" />
@@ -251,8 +252,8 @@
     </PropertyGroup>
     <Error Condition="'$(_NovaWpfProjectCount)' != '$(_NovaWpfOutputCount)'"
       Text="Nova.PresentationFramework pack: $(_NovaWpfProjectCount) referenced WPF projects produced $(_NovaWpfOutputCount) output dlls (unbuilt?). Projects: @(_NovaWpfProjects). Outputs: @(_NovaWpfOutput)" />
-    <Error Condition="'$(_NovaCollectedCount)' != '36'"
-      Text="Nova.PresentationFramework pack: collected $(_NovaCollectedCount) top-level dlls, expected 36 (unbuilt reference?). Collected: @(BuildOutputInPackage)" />
+    <Error Condition="'$(_NovaCollectedCount)' != '37'"
+      Text="Nova.PresentationFramework pack: collected $(_NovaCollectedCount) top-level dlls, expected 37 (unbuilt reference?). Collected: @(BuildOutputInPackage)" />
   </Target>
 
   <!--

@@ -81,6 +81,7 @@ SERIES=(
     0059-linux-rendertargetbitmap
     0060-linux-geometry-hittest
     0061-linux-fontstack-multiface-outlines
+    0062-linux-hunspell-speller
 
 
 

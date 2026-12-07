@@ -322,6 +322,12 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0062-linux-hunspell-speller.patch` — Wire Nova.Hunspell into WPF SpellerInteropBase on Linux.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/SpellerInteropBase.cs`,
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Documents/HunspellSpellerInterop.cs`, generated against the intermediate state after 0061-linux-fontstack-multiface-outlines.
+
 - `0061-linux-fontstack-multiface-outlines.patch` — Multi-face FontFamily style selection, accurate FC_WEIGHT mapping, SFNT metrics, script detection, and FreeType glyph outlines.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationCore/System/Windows/Media/GlyphTypeface.cs`,

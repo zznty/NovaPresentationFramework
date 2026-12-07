@@ -44,13 +44,47 @@ public sealed class HunspellSpellCheckerTests : IDisposable
     {
         WriteDictionary(out string affix, out string dic);
         using HunspellSpellChecker? dictionary = HunspellSpellChecker.TryLoad(affix, dic);
-        if (dictionary is null)
-        {
-            return; // libhunspell not present on this host
-        }
+        Assert.NotNull(dictionary);
 
-        IReadOnlyList<string> suggestions = dictionary.Suggest("wrold");
+        IReadOnlyList<string> suggestions = dictionary!.Suggest("wrold");
         Assert.Contains("world", suggestions);
+    }
+
+    [Fact]
+    public void AddAndRemove_UpdatesRuntimeDictionary()
+    {
+        WriteDictionary(out string affix, out string dic);
+        using HunspellSpellChecker? dictionary = HunspellSpellChecker.TryLoad(affix, dic);
+        Assert.NotNull(dictionary);
+
+        Assert.False(dictionary!.Spell("novawpf"));
+        Assert.True(dictionary.Add("novawpf"));
+        Assert.True(dictionary.Spell("novawpf"));
+        Assert.True(dictionary.Remove("novawpf"));
+        Assert.False(dictionary.Spell("novawpf"));
+    }
+
+    [Fact]
+    public void TryLocate_FindsDictionaryUnderXdgDataHome()
+    {
+        string xdgRoot = Path.Combine(_dir, "xdg");
+        string hunspellDir = Path.Combine(xdgRoot, "hunspell");
+        Directory.CreateDirectory(hunspellDir);
+        File.WriteAllText(Path.Combine(hunspellDir, "xx_ZZ.aff"), "SET UTF-8\n");
+        File.WriteAllText(Path.Combine(hunspellDir, "xx_ZZ.dic"), "1\nhello\n");
+
+        string? prev = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        Environment.SetEnvironmentVariable("XDG_DATA_HOME", xdgRoot);
+        try
+        {
+            Assert.True(HunspellDictionaryLocator.TryLocate("xx-ZZ", out string? aff, out string? dic));
+            Assert.EndsWith("xx_ZZ.aff", aff, StringComparison.Ordinal);
+            Assert.EndsWith("xx_ZZ.dic", dic, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", prev);
+        }
     }
 
     private void WriteDictionary(out string affixPath, out string dictionaryPath)

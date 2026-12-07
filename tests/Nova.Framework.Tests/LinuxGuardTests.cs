@@ -132,6 +132,56 @@ public sealed partial class WindowTextBlockTests
         Assert.NotEqual(regFace.FontUri, boldFace.FontUri);
     }
 
+    [Fact]
+    public void TextBox_SpellCheck_OnLinux_UsesNovaHunspellAndSuggestsCorrections()
+    {
+        string tempXdg = Directory.CreateTempSubdirectory("nova-wpf-spell-").FullName;
+        string hunspellDir = Path.Combine(tempXdg, "hunspell");
+        Directory.CreateDirectory(hunspellDir);
+        File.WriteAllText(Path.Combine(hunspellDir, "en_US.aff"), "SET UTF-8\nTRY abcdefghijklmnopqrstuvwxyz\n");
+        File.WriteAllText(Path.Combine(hunspellDir, "en_US.dic"), "3\nhello\nworld\ntest\n");
+
+        string? prevXdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        Environment.SetEnvironmentVariable("XDG_DATA_HOME", tempXdg);
+        try
+        {
+            var box = new System.Windows.Controls.TextBox
+            {
+                Width = 200,
+                Height = 40,
+                Text = "hello wrold",
+                Language = System.Windows.Markup.XmlLanguage.GetLanguage("en-US")
+            };
+            System.Windows.Controls.SpellCheck.SetIsEnabled(box, true);
+
+            var window = new Window { Width = 240, Height = 80, Content = box };
+            window.Show();
+            try
+            {
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    () => { },
+                    System.Windows.Threading.DispatcherPriority.Background);
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    () => { },
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
+                Assert.Null(box.GetSpellingError(1)); // "hello" is clean
+                System.Windows.Controls.SpellingError? error = box.GetSpellingError(7); // "wrold"
+                Assert.NotNull(error);
+                Assert.Contains("world", error!.Suggestions);
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", prevXdg);
+            Directory.Delete(tempXdg, recursive: true);
+        }
+    }
+
     private sealed class StubHwndHost : HwndHost
     {
         protected override HandleRef BuildWindowCore(HandleRef hwndParent)
