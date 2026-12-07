@@ -18,6 +18,9 @@ namespace Nova.Serialization;
 [PublicAPI]
 public static class JournalValueSerializer
 {
+    /// <summary>Maximum serialized journal value payload size accepted by <see cref="TryRead"/> (4 MiB).</summary>
+    public const int MaxPayloadBytes = 4 * 1024 * 1024;
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
@@ -25,7 +28,7 @@ public static class JournalValueSerializer
 
     /// <summary>
     /// Writes <paramref name="value"/> tagged with its runtime type. Returns false when the
-    /// type is neither JSON-serializable nor string-convertible via <see cref="TypeConverter"/>.
+    /// type is neither round-trip JSON-serializable nor string-convertible via <see cref="TypeConverter"/>.
     /// </summary>
     [RequiresUnreferencedCode("Reflection-based JSON/TypeConverter serialization of the runtime value type.")]
     [RequiresDynamicCode("Reflection-based JSON serialization of the runtime value type.")]
@@ -38,31 +41,40 @@ public static class JournalValueSerializer
             Type type = value.GetType();
             string typeTag = FormatTypeName(type);
 
-            // Try JSON serialization into a temporary buffer first so a failed serialize never
-            // corrupts the caller's stream before we fall back to TypeConverter.
+            // Try JSON serialization into a temporary buffer AND verify deserialization
+            // succeeds before committing to the caller's stream — types with abstract members
+            // (e.g. WPF Brush.Transform) serialize but throw on Deserialize, so verifying here
+            // lets them fall through cleanly to TypeConverter instead of writing unreadable JSON.
             try
             {
                 byte[] jsonValue = JsonSerializer.SerializeToUtf8Bytes(value, type, SerializerOptions);
-                using var writer = new Utf8JsonWriter(stream);
-                writer.WriteStartObject();
-                writer.WriteString("t", typeTag);
-                writer.WritePropertyName("v");
-                writer.WriteRawValue(jsonValue, skipInputValidation: true);
-                writer.WriteEndObject();
-                writer.Flush();
-                return true;
+                if (jsonValue.Length <= MaxPayloadBytes)
+                {
+                    object? probe = JsonSerializer.Deserialize(jsonValue, type, SerializerOptions);
+                    if (probe is not null || Nullable.GetUnderlyingType(type) is not null || type == typeof(string))
+                    {
+                        using var writer = new Utf8JsonWriter(stream);
+                        writer.WriteStartObject();
+                        writer.WriteString("t", typeTag);
+                        writer.WritePropertyName("v");
+                        writer.WriteRawValue(jsonValue, skipInputValidation: true);
+                        writer.WriteEndObject();
+                        writer.Flush();
+                        return true;
+                    }
+                }
             }
             catch (Exception ex) when (IsTolerable(ex))
             {
                 // Fall through to TypeConverter for types without public settable properties
-                // (e.g., WPF Brush/Geometry/Thickness/GridLength).
+                // or with abstract members (e.g., WPF Brush/Geometry/Thickness/GridLength).
             }
 
             TypeConverter converter = TypeDescriptor.GetConverter(type);
             if (converter.CanConvertTo(typeof(string)) && converter.CanConvertFrom(typeof(string)))
             {
                 string? invariant = converter.ConvertToInvariantString(value);
-                if (invariant is not null)
+                if (invariant is not null && invariant.Length <= MaxPayloadBytes)
                 {
                     using var writer = new Utf8JsonWriter(stream);
                     writer.WriteStartObject();
@@ -83,8 +95,8 @@ public static class JournalValueSerializer
     }
 
     /// <summary>
-    /// Reads a value written by <see cref="TryWrite"/>. Returns false when the payload is
-    /// not this format or the type cannot be resolved in this application.
+    /// Reads a value written by <see cref="TryWrite"/>. Returns false when the payload exceeds
+    /// <see cref="MaxPayloadBytes"/>, is not this format, or the type cannot be resolved.
     /// </summary>
     [RequiresUnreferencedCode("Reflection-based JSON/TypeConverter deserialization of the runtime value type.")]
     [RequiresDynamicCode("Reflection-based JSON deserialization of the runtime value type.")]
@@ -94,79 +106,120 @@ public static class JournalValueSerializer
         value = null;
         try
         {
-            byte[] bytes;
             if (stream is MemoryStream memoryStream && memoryStream.TryGetBuffer(out ArraySegment<byte> segment))
             {
-                int pos = checked((int)memoryStream.Position);
-                int remaining = checked((int)(memoryStream.Length - pos));
-                bytes = segment.AsSpan(pos, remaining).ToArray();
+                long pos = memoryStream.Position;
+                long remaining = memoryStream.Length - pos;
+                if (remaining <= 0 || remaining > MaxPayloadBytes)
+                {
+                    return false;
+                }
+
                 memoryStream.Position = memoryStream.Length;
-            }
-            else
-            {
-                using var copy = new MemoryStream();
-                stream.CopyTo(copy);
-                bytes = copy.ToArray();
+                return TryReadFromSpan(segment.AsSpan((int)pos, (int)remaining), out value);
             }
 
-            var reader = new Utf8JsonReader(bytes);
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            if (stream.CanSeek)
             {
-                return false;
+                long remaining = stream.Length - stream.Position;
+                if (remaining <= 0 || remaining > MaxPayloadBytes)
+                {
+                    return false;
+                }
             }
 
-            if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("t"))
+            using var copy = new MemoryStream();
+            byte[] chunk = new byte[8192];
+            int totalRead = 0;
+            while (true)
             {
-                return false;
-            }
+                int n = stream.Read(chunk, 0, chunk.Length);
+                if (n <= 0)
+                {
+                    break;
+                }
 
-            if (!reader.Read() || reader.TokenType != JsonTokenType.String)
-            {
-                return false;
-            }
-
-            string? typeName = reader.GetString();
-            if (ResolveType(typeName) is not { } type)
-            {
-                return false;
-            }
-
-            if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName)
-            {
-                return false;
-            }
-
-            if (reader.ValueTextEquals("c"))
-            {
-                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                totalRead += n;
+                if (totalRead > MaxPayloadBytes)
                 {
                     return false;
                 }
 
-                string? text = reader.GetString();
-                if (text is null)
-                {
-                    return false;
-                }
-
-                TypeConverter converter = TypeDescriptor.GetConverter(type);
-                value = converter.ConvertFromString(null, CultureInfo.InvariantCulture, text);
-                return value is not null;
+                copy.Write(chunk, 0, n);
             }
 
-            if (!reader.ValueTextEquals("v") || !reader.Read())
+            if (totalRead == 0)
             {
                 return false;
             }
 
-            value = JsonSerializer.Deserialize(ref reader, type, SerializerOptions);
-            return value is not null || Nullable.GetUnderlyingType(type) is not null || type == typeof(string);
+            return copy.TryGetBuffer(out ArraySegment<byte> copySeg)
+                && TryReadFromSpan(copySeg.AsSpan(0, totalRead), out value);
         }
         catch (Exception ex) when (IsTolerable(ex))
         {
             value = null;
             return false;
         }
+    }
+
+    [RequiresUnreferencedCode("Reflection-based JSON/TypeConverter deserialization of the runtime value type.")]
+    [RequiresDynamicCode("Reflection-based JSON deserialization of the runtime value type.")]
+    private static bool TryReadFromSpan(ReadOnlySpan<byte> bytes, out object? value)
+    {
+        value = null;
+        var reader = new Utf8JsonReader(bytes);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("t"))
+        {
+            return false;
+        }
+
+        if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+        {
+            return false;
+        }
+
+        string? typeName = reader.GetString();
+        if (ResolveType(typeName) is not { } type)
+        {
+            return false;
+        }
+
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName)
+        {
+            return false;
+        }
+
+        if (reader.ValueTextEquals("c"))
+        {
+            if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+            {
+                return false;
+            }
+
+            string? text = reader.GetString();
+            if (text is null)
+            {
+                return false;
+            }
+
+            TypeConverter converter = TypeDescriptor.GetConverter(type);
+            value = converter.ConvertFromString(null, CultureInfo.InvariantCulture, text);
+            return value is not null;
+        }
+
+        if (!reader.ValueTextEquals("v") || !reader.Read())
+        {
+            return false;
+        }
+
+        value = JsonSerializer.Deserialize(ref reader, type, SerializerOptions);
+        return value is not null || Nullable.GetUnderlyingType(type) is not null || type == typeof(string);
     }
 
     private static string FormatTypeName(Type type)
@@ -197,19 +250,44 @@ public static class JournalValueSerializer
             // Assembly version mismatch: retry with version/culture/token stripped below.
         }
 
-        // Strip Version/Culture/PublicKeyToken so entries survive assembly version bumps.
-        int firstComma = typeName.AsSpan().IndexOf(',');
-        if (firstComma > 0)
+        // Strip Version/Culture/PublicKeyToken at top-level comma boundaries (bracketDepth == 0)
+        // so generic type argument lists like Dictionary`2[[System.String, ...],[System.Int32, ...]]
+        // are never truncated mid-argument.
+        int firstTopComma = FindTopLevelComma(typeName, startIndex: 0);
+        if (firstTopComma > 0)
         {
-            int relSecond = typeName.AsSpan(firstComma + 1).IndexOf(',');
-            if (relSecond >= 0)
+            int secondTopComma = FindTopLevelComma(typeName, startIndex: firstTopComma + 1);
+            if (secondTopComma > firstTopComma)
             {
-                string simplified = typeName[..(firstComma + 1 + relSecond)].Trim();
+                string simplified = typeName[..secondTopComma].Trim();
                 return Type.GetType(simplified, throwOnError: false);
             }
         }
 
         return null;
+    }
+
+    private static int FindTopLevelComma(string text, int startIndex)
+    {
+        int depth = 0;
+        for (int i = startIndex; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '[')
+            {
+                depth++;
+            }
+            else if (c == ']' && depth > 0)
+            {
+                depth--;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static bool IsTolerable(Exception ex)

@@ -1,0 +1,59 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
+index 311958c..a03503f 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs
+@@ -142,13 +142,19 @@
+                             }
+                             
+                             
+-                            bytes = byteStream.ToArray();
++                            if (success || OperatingSystem.IsWindows())
++                            {
++                                bytes = byteStream.ToArray();
++                            }
+                             // Dispose the stream
+                             ((IDisposable)byteStream).Dispose( );
+                         }
+ 
+-                        // Save the byte array by the property name
+-                        subStreams.Add(new SubStream(localValueEntry.Property.Name, bytes));
++                        if (currentValue == null || bytes != null)
++                        {
++                            // Save the byte array by the property name
++                            subStreams.Add(new SubStream(localValueEntry.Property.Name, bytes));
++                        }
+                     }
+                 }
+             }
+@@ -285,6 +291,7 @@
+                 if (dp != null)
+                 {
+                     object newValue = null;
++                    bool shouldApply = true;
+                     if (subStream._data != null)
+                     {
+                         using MemoryStream dataStream = new(subStream._data);
+@@ -301,6 +308,10 @@
+                             {
+                                 dataStream.Position = 0;
+                                 newValue = TryReadNrbf(dataStream);
++                                if (newValue == null && subStream._data.Length > 0)
++                                {
++                                    shouldApply = false;
++                                }
+                             }
+                         }
+ 
+@@ -314,7 +325,11 @@
+                         }
+                         
+                     }
+-                    element.SetValue(dp, newValue);
++
++                    if (shouldApply)
++                    {
++                        element.SetValue(dp, newValue);
++                    }
+                 }
+             }
+         }

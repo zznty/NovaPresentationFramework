@@ -79,6 +79,60 @@ public sealed class JournalValueSerializerTests
         Assert.Equal(123, restored);
     }
 
+    [Fact]
+    public void TryRead_ResolvesGenericTypeAcrossOuterVersionBump()
+    {
+        string json = """{"t":"System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Private.CoreLib, Version=99.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e","v":{"a":7}}""";
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+        Assert.True(JournalValueSerializer.TryRead(stream, out object? restored));
+        var dict = Assert.IsType<Dictionary<string, int>>(restored);
+        Assert.Equal(7, dict["a"]);
+    }
+
+    [Fact]
+    public void TryRead_RejectsOversizedPayloadWithoutBufferingTwice()
+    {
+        using var huge = new MemoryStream(new byte[JournalValueSerializer.MaxPayloadBytes + 16]);
+        Assert.False(JournalValueSerializer.TryRead(huge, out object? value));
+        Assert.Null(value);
+    }
+
+    [Fact]
+    public void TryWrite_TypeWithAbstractMember_FallsBackToTypeConverterInsteadOfWritingUnreadableJson()
+    {
+        var sample = new ConvertibleWithAbstractMember("hello", new ConcretePart());
+        Assert.True(TryRoundTrip(sample, out object? restored));
+        var actual = Assert.IsType<ConvertibleWithAbstractMember>(restored);
+        Assert.Equal("hello", actual.Tag);
+    }
+
+    private abstract class AbstractPart;
+
+    private sealed class ConcretePart : AbstractPart;
+
+    [System.ComponentModel.TypeConverter(typeof(ConvertibleWithAbstractMemberConverter))]
+    private sealed class ConvertibleWithAbstractMember(string tag, AbstractPart part)
+    {
+        public string Tag { get; } = tag;
+        public AbstractPart Part { get; } = part;
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812", Justification = "Instantiated by TypeDescriptor")]
+    private sealed class ConvertibleWithAbstractMemberConverter : System.ComponentModel.TypeConverter
+    {
+        public override bool CanConvertTo(System.ComponentModel.ITypeDescriptorContext? context, Type? destinationType) =>
+            destinationType == typeof(string);
+
+        public override bool CanConvertFrom(System.ComponentModel.ITypeDescriptorContext? context, Type sourceType) =>
+            sourceType == typeof(string);
+
+        public override object? ConvertTo(System.ComponentModel.ITypeDescriptorContext? context, System.Globalization.CultureInfo? culture, object? value, Type destinationType) =>
+            value is ConvertibleWithAbstractMember m ? m.Tag : null;
+
+        public override object? ConvertFrom(System.ComponentModel.ITypeDescriptorContext? context, System.Globalization.CultureInfo? culture, object value) =>
+            value is string s ? new ConvertibleWithAbstractMember(s, new ConcretePart()) : null;
+    }
+
     private static bool TryRoundTrip(object value, out object? restored)
     {
         using var stream = new MemoryStream();

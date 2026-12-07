@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0071-linux-datastreams-skip-unreadable.patch` — Avoid saving empty journal bytes or overwriting DP with null on failed Linux deserialization.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/MS/Internal/DataStreams.cs`, generated against the intermediate state after 0070-linux-systemresources-live-invalidation.
+
 - `0070-linux-systemresources-live-invalidation.patch` — Expose SystemResources.OnSystemValueChanged and OnThemeChanged internally for DesktopThemeHost live restyle.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/SystemResources.cs`, generated against the intermediate state after 0069-linux-iconmetrics-and-aero2-cornerradius.
