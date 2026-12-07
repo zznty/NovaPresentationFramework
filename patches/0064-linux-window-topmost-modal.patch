@@ -1,0 +1,86 @@
+diff --git a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+index a0e9df6..e1265af 100644
+--- a/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
++++ b/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Window.cs
+@@ -314,7 +314,8 @@
+ 
+             // If hwndOwner == HWNDESKTOP, change it to NULL.  This way the desktop
+             // (and all its children) won't be disabled if the dialog is modal.
+-            if ((_dialogOwnerHandle != IntPtr.Zero) &&
++            if (OperatingSystem.IsWindows() &&
++                (_dialogOwnerHandle != IntPtr.Zero) &&
+                 (_dialogOwnerHandle == UnsafeNativeMethods.GetDesktopWindow()))
+             {
+                 _dialogOwnerHandle = IntPtr.Zero;
+@@ -395,6 +396,31 @@
+             }
+             }
+ 
++            if (!OperatingSystem.IsWindows())
++            {
++                // Modal dialog on Linux: disable open owner/sibling windows via managed IsEnabled
++                // so pointer/keyboard input cannot reach them while the modal dialog is open;
++                // DoDialogHide restores each disabled window's prior enabled state.
++                _linuxModalDisabledWindows = new List<Window>();
++                if (Owner != null && !ReferenceEquals(Owner, this) && Owner.IsEnabled)
++                {
++                    Owner.IsEnabled = false;
++                    _linuxModalDisabledWindows.Add(Owner);
++                }
++
++                if (Application.Current != null)
++                {
++                    foreach (Window w in Application.Current.Windows)
++                    {
++                        if (!ReferenceEquals(w, this) && w.IsEnabled && !_linuxModalDisabledWindows.Contains(w))
++                        {
++                            w.IsEnabled = false;
++                            _linuxModalDisabledWindows.Add(w);
++                        }
++                    }
++                }
++            }
++
+             // Ensure Dialog RoutedCommand is registered with CommandManager
+             EnsureDialogCommand();
+ 
+@@ -4591,6 +4617,19 @@
+                 EnableThreadWindows(true);
+             }
+ 
++            if (_linuxModalDisabledWindows != null)
++            {
++                foreach (Window w in _linuxModalDisabledWindows)
++                {
++                    if (!w._disposed)
++                    {
++                        w.IsEnabled = true;
++                    }
++                }
++
++                _linuxModalDisabledWindows = null;
++            }
++
+             // if dialog that is closing was active window and there was a previously active window,
+             // set the active window.  The owner window may not be the previously active window. See DevDiv bug 122467 for details.
+             // Furthermore, verify that _dialogPreviousActiveHandle is still a window b/c it
+@@ -5478,10 +5517,7 @@
+             {
+                 if (!OperatingSystem.IsWindows())
+                 {
+-                    // SDL3 has no HWND_TOPMOST z-order insert. Raise the window as a best-effort
+-                    // approximation (a single raise, not a persistent always-on-top state).
+-                    // SDL_SetWindowAlwaysOnTop exists in Silk.NET.SDL 3.0.0-build1712.0 but is
+-                    // intentionally not wired by the Linux host contract.
++                    _swh.HwndSourceWindow.SetAlwaysOnTop(topmost);
+                     if (topmost)
+                     {
+                         _swh.HwndSourceWindow.BringToFront();
+@@ -7463,6 +7499,7 @@
+         private IntPtr              _ownerHandle = IntPtr.Zero;   // no need to dispose this
+         private WindowCollection    _ownedWindows;
+         private List<IntPtr>        _threadWindowHandles;
++        private List<Window>        _linuxModalDisabledWindows;
+ 
+         private bool                _updateHwndSize     = true;
+         private bool                _updateHwndLocation = true;

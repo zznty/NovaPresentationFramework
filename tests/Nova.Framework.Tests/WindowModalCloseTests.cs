@@ -58,4 +58,44 @@ public sealed partial class WindowTextBlockTests
         Assert.Equal(0, CountBindings());
         Assert.Equal(0, CountChannelMappings());
     }
+
+    [Fact]
+    public void ModalDialog_WithOwner_DisablesOwnerWhileOpenAndRestoresOnClose()
+    {
+        var owner = new Window
+        {
+            Width = 240,
+            Height = 120,
+            Content = new TextBlock { Text = "owner" },
+        };
+        owner.Show();
+        try
+        {
+            Assert.True(owner.IsEnabled);
+            var dialog = new Window
+            {
+                Width = 180,
+                Height = 90,
+                Owner = owner,
+                Topmost = true,
+                Content = new TextBlock { Text = "child modal" },
+            };
+
+            bool ownerEnabledDuringModal = true;
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                ownerEnabledDuringModal = owner.IsEnabled;
+                dialog.DialogResult = true;
+            });
+
+            bool? result = dialog.ShowDialog();
+            Assert.True(result);
+            Assert.False(ownerEnabledDuringModal);
+            Assert.True(owner.IsEnabled);
+        }
+        finally
+        {
+            owner.Close();
+        }
+    }
 }

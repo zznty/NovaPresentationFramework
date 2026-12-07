@@ -567,6 +567,7 @@ public sealed class SdlHost : IDisposable
             (uint)EventType.KeyDown => MapKeyEvent(raw.Key, SdlEventKind.KeyDown),
             (uint)EventType.KeyUp => MapKeyEvent(raw.Key, SdlEventKind.KeyUp),
             (uint)EventType.TextInput => MapTextEvent(raw.Text),
+            (uint)EventType.TextEditing => MapTextEditingEvent(raw.Edit),
             (uint)EventType.DropBegin => MapDropEvent(raw.Drop, SdlEventKind.DropBegin),
             (uint)EventType.DropFile => MapDropEvent(raw.Drop, SdlEventKind.DropFile),
             (uint)EventType.DropText => MapDropEvent(raw.Drop, SdlEventKind.DropText),
@@ -620,12 +621,24 @@ public sealed class SdlHost : IDisposable
 
     private static SdlEvent MapKeyEvent(in KeyboardEvent raw, SdlEventKind kind)
     {
-        return new SdlEvent(kind, WindowFromId(raw.WindowID), Point.Origin, Vector.Zero, default, raw.Key, null);
+        return new SdlEvent(kind, WindowFromId(raw.WindowID), Point.Origin, Vector.Zero, default, raw.Key, null, raw.Repeat != 0);
     }
 
     private static SdlEvent MapTextEvent(in TextInputEvent raw)
     {
         return new SdlEvent(SdlEventKind.TextInput, WindowFromId(raw.WindowID), Point.Origin, Vector.Zero, default, 0, ReadText(raw));
+    }
+
+    private static unsafe SdlEvent MapTextEditingEvent(in TextEditingEvent raw)
+    {
+        return new SdlEvent(
+            SdlEventKind.TextEditing,
+            WindowFromId(raw.WindowID),
+            new Point(raw.Start, raw.Length),
+            Vector.Zero,
+            default,
+            0,
+            ReadUtf8(raw.Text));
     }
 
     /// <summary>Maps an SDL drop event (file path / text / position / batch boundary):

@@ -1111,6 +1111,73 @@ public sealed partial class SdlPresentationSourceTests
         Assert.True(sawWmDestroy);
     }
 
+    [Fact]
+    public void Dispatch_TextEditing_RaisesImePreeditEvent()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        TextEditingEventArgs? received = null;
+        source.TextEditing += (_, args) => received = args;
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.TextEditing,
+            WindowHandle.Invalid,
+            new Nova.Geometry.Point(1, 2),
+            Nova.Geometry.Vector.Zero,
+            Sdl.MouseButton.None,
+            0,
+            "にほん"));
+
+        Assert.NotNull(received);
+        Assert.Equal("にほん", received!.Text);
+        Assert.Equal(1, received.Start);
+        Assert.Equal(2, received.Length);
+    }
+
+    [Fact]
+    public void Dispatch_DropTextAndDropPosition_RaisesDropWithTextPayload()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        var root = new TestDropElement { AllowDrop = true };
+        source.RootVisual = root;
+        root.Measure(new System.Windows.Size(Size, Size));
+        root.Arrange(new System.Windows.Rect(0, 0, Size, Size));
+
+        string? droppedText = null;
+        root.Drop += (_, e) => droppedText = e.Data.GetData(DataFormats.UnicodeText) as string;
+
+        source.Dispatch(new SdlEvent(SdlEventKind.DropBegin, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropPosition, WindowHandle.Invalid, new Nova.Geometry.Point(10, 10), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropText, WindowHandle.Invalid, new Nova.Geometry.Point(10, 10), Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, "hello drop"));
+        source.Dispatch(new SdlEvent(SdlEventKind.DropComplete, WindowHandle.Invalid, Nova.Geometry.Point.Origin, Nova.Geometry.Vector.Zero, Sdl.MouseButton.None, 0, null));
+
+        Assert.Equal("hello drop", droppedText);
+    }
+
+    [Fact]
+    public void Dispatch_HorizontalMouseWheel_ProcessesWithoutThrow()
+    {
+        using CompositionFrame frame = CompositionFrame.CreateOffscreen(
+            new Nova.Geometry.PixelSize(Size, Size),
+            NovaTestVulkan.DeviceOptions());
+        using var source = new SdlPresentationSource(frame);
+        source.RootVisual = new TestDropElement();
+
+        source.Dispatch(new SdlEvent(
+            SdlEventKind.MouseWheel,
+            WindowHandle.Invalid,
+            new Nova.Geometry.Point(10, 10),
+            new Nova.Geometry.Vector(1.5, 0),
+            Sdl.MouseButton.None,
+            0,
+            null));
+    }
+
     private static unsafe bool HasSdlFlag(Nova.Sdl.WindowHandle window, ulong flag)
     {
         var sdlWindow = new Silk.NET.SDL.WindowHandle((void*)window.Value);

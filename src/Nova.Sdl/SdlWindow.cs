@@ -445,6 +445,73 @@ public sealed class SdlWindow : ISurfaceSource, IDisposable
         }
     }
 
+    /// <summary>Toggles persistent always-on-top z-order (<c>SDL_SetWindowAlwaysOnTop</c>).</summary>
+    public void SetAlwaysOnTop(bool alwaysOnTop)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (!SdlApi.SetWindowAlwaysOnTop(_window, alwaysOnTop) && !IsUnsupported(out SdlException error))
+        {
+            throw error;
+        }
+    }
+
+    /// <summary>Sets the window's minimum client size in logical pixels (0 = unconstrained).</summary>
+    public void SetMinimumSize(int minWidth, int minHeight)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        int w = Math.Max(0, minWidth);
+        int h = Math.Max(0, minHeight);
+        if (!SdlApi.SetWindowMinimumSize(_window, w, h) && !IsUnsupported(out SdlException error))
+        {
+            throw error;
+        }
+    }
+
+    /// <summary>Sets the window's maximum client size in logical pixels (0 = unconstrained).</summary>
+    public void SetMaximumSize(int maxWidth, int maxHeight)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        int w = Math.Max(0, maxWidth);
+        int h = Math.Max(0, maxHeight);
+        if (!SdlApi.SetWindowMaximumSize(_window, w, h) && !IsUnsupported(out SdlException error))
+        {
+            throw error;
+        }
+    }
+
+    /// <summary>Sets overall window opacity in [0, 1] (<c>SDL_SetWindowOpacity</c>).</summary>
+    public void SetOpacity(float opacity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        float clamped = Math.Clamp(opacity, 0f, 1f);
+        if (!SdlApi.SetWindowOpacity(_window, clamped) && !IsUnsupported(out SdlException error))
+        {
+            throw error;
+        }
+    }
+
+    /// <summary>Enables IME text input on this window.</summary>
+    public void StartTextInput()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        _ = SdlApi.StartTextInput(_window);
+    }
+
+    /// <summary>Disables IME text input on this window.</summary>
+    public void StopTextInput()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        _ = SdlApi.StopTextInput(_window);
+    }
+
+    /// <summary>Hints the IME candidate window anchor rectangle (<c>SDL_SetTextInputArea</c>).</summary>
+    public unsafe void SetTextInputArea(int x, int y, int width, int height, int cursorOffset)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var rect = new Silk.NET.SDL.Rect { X = x, Y = y, W = Math.Max(0, width), H = Math.Max(0, height) };
+        _ = SdlApi.SetTextInputArea(_window, &rect, cursorOffset);
+    }
+
     /// <summary>
     /// Sets the parent (owner) of this window; <c>null</c> unparents it. Maps to
     /// <c>SDL_SetWindowParent</c>, the SDL3 analog of Win32 <c>GWL_HWNDPARENT</c>: a regular window

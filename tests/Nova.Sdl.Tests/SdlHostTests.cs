@@ -673,5 +673,15 @@ public sealed partial class SdlHostTests
         Assert.False(plain.Options.Vulkan);
         Assert.False(plain.Options.HighDpi);
         Assert.False(plain.IsMouseCaptured);
+
+        // Optional window operations must succeed or cleanly ignore unsupported drivers.
+        plain.SetAlwaysOnTop(true);
+        plain.SetAlwaysOnTop(false);
+        plain.SetMinimumSize(100, 80);
+        plain.SetMaximumSize(800, 600);
+        plain.SetOpacity(0.9f);
+        plain.SetTextInputArea(10, 20, 100, 24, 0);
+        plain.StopTextInput();
+        plain.StartTextInput();
     }
 }

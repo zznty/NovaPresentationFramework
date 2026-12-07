@@ -23,6 +23,7 @@ public enum SdlEventKind
     KeyDown,
     KeyUp,
     TextInput,
+    TextEditing,
     DropBegin,
     DropFile,
     DropText,

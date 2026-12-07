@@ -49,9 +49,14 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
     private readonly List<HwndSourceHook> _hooks = [];
     private List<string>? _pendingDropFiles;
+    private string? _pendingDropText;
+    private Nova.Geometry.Point _lastDropPosition;
     private IntraAppDragContext? _intraAppDrag;
 
     private DpiScale _currentDpiScale = new(1, 1);
+
+    /// <summary>Raised when SDL3 delivers an IME composition/preedit update (<c>SDL_EVENT_TEXT_EDITING</c>).</summary>
+    public event EventHandler<TextEditingEventArgs>? TextEditing;
 
     private System.Windows.Size? _lastAutoResizedDeviceSize;
 
@@ -188,6 +193,11 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
     {
         ArgumentNullException.ThrowIfNull(frame);
         Frame = frame;
+        if (Frame.Window is { DisplayScale: > 0 } initWindow)
+        {
+            _currentDpiScale = new DpiScale(initWindow.DisplayScale, initWindow.DisplayScale);
+        }
+
         CompositionTarget = new SdlCompositionTarget(Frame);
         Handle = Frame.Window?.Handle.Value ?? IntPtr.Zero;
         if (Handle != IntPtr.Zero)
@@ -1032,14 +1042,16 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             case SdlEventKind.KeyUp:
                 {
                     int wpfKey = MapSdlKeyToWpfKey((int)ev.KeyScanCode);
+                    bool isExtended = IsExtendedSdlKey((int)ev.KeyScanCode);
+                    bool isSystem = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
                     Report(new RawKeyboardInputReport(
                         this,
                         InputMode.Foreground,
                         Environment.TickCount,
                         ev.Kind == SdlEventKind.KeyDown ? RawKeyboardActions.KeyDown : RawKeyboardActions.KeyUp,
                         wpfKey,
-                        isExtendedKey: false,
-                        isSystemKey: false,
+                        isExtendedKey: isExtended,
+                        isSystemKey: isSystem,
                         wpfKey,
                         IntPtr.Zero));
                     break;
@@ -1061,8 +1073,15 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
                 }
 
                 break;
+            case SdlEventKind.TextEditing:
+                TextEditing?.Invoke(this, new TextEditingEventArgs(
+                    ev.Text ?? string.Empty,
+                    (int)ev.Position.X,
+                    (int)ev.Position.Y));
+                break;
             case SdlEventKind.DropBegin:
                 _pendingDropFiles?.Clear();
+                _pendingDropText = null;
                 break;
             case SdlEventKind.DropFile:
                 if (!string.IsNullOrEmpty(ev.Text))
@@ -1073,22 +1092,35 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
                 break;
             case SdlEventKind.DropComplete:
-                // The compositor delivered a file drop: raise the WPF drag events at
-                // the drop position (patch 0047). The OLE drag-drop pipeline has no
-                // Linux host, so the events are raised directly on the hit-tested
-                // target with a FileDrop DataObject.
-                if (_pendingDropFiles is { Count: > 0 } files &&
-                    CompositionTarget.RootVisual is System.Windows.UIElement root)
+                // The compositor delivered a file or text drop: raise the WPF drag events at
+                // the drop position (patch 0047).
+                if (CompositionTarget.RootVisual is System.Windows.UIElement dropRoot)
                 {
-                    System.Windows.Point position = new(ev.Position.X, ev.Position.Y);
-                    MS.Internal.DragDropInterop.RaiseFileDrop(root, [.. files], position);
+                    Nova.Geometry.Point rawPos = ev.Position != Nova.Geometry.Point.Origin ? ev.Position : _lastDropPosition;
+                    System.Windows.Point position = new(rawPos.X, rawPos.Y);
+                    if (_pendingDropFiles is { Count: > 0 } files)
+                    {
+                        MS.Internal.DragDropInterop.RaiseFileDrop(dropRoot, [.. files], position);
+                    }
+                    else if (!string.IsNullOrEmpty(_pendingDropText))
+                    {
+                        var textData = new TextDropDataObject(_pendingDropText);
+                        _ = MS.Internal.DragDropInterop.RaiseDrop(dropRoot, textData, position, DragDropEffects.Copy);
+                    }
                 }
 
                 _pendingDropFiles?.Clear();
+                _pendingDropText = null;
                 break;
             case SdlEventKind.DropPosition:
+                _lastDropPosition = ev.Position;
                 break;
             case SdlEventKind.DropText:
+                if (!string.IsNullOrEmpty(ev.Text))
+                {
+                    _pendingDropText = ev.Text;
+                }
+
                 break;
             case SdlEventKind.Quit:
                 {
@@ -1625,28 +1657,42 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             SdlEventKind.MouseMoved => RawMouseActions.AbsoluteMove,
             SdlEventKind.MouseButtonDown => RawMouseActions.AbsoluteMove | ButtonPress(ev.MouseButton),
             SdlEventKind.MouseButtonUp => RawMouseActions.AbsoluteMove | ButtonRelease(ev.MouseButton),
-            SdlEventKind.MouseWheel => RawMouseActions.AbsoluteMove | RawMouseActions.VerticalWheelRotate,
-            SdlEventKind.Quit => RawMouseActions.None,
-            SdlEventKind.WindowCloseRequested => RawMouseActions.None,
-            SdlEventKind.WindowMaximized => RawMouseActions.None,
-            SdlEventKind.WindowMinimized => RawMouseActions.None,
-            SdlEventKind.WindowRestored => RawMouseActions.None,
-            SdlEventKind.WindowResized => RawMouseActions.None,
-            SdlEventKind.WindowMoved => RawMouseActions.None,
-            SdlEventKind.WindowFocusGained => RawMouseActions.None,
-            SdlEventKind.WindowFocusLost => RawMouseActions.None,
-            SdlEventKind.WindowExposed => RawMouseActions.None,
-            SdlEventKind.WindowDisplayChanged => RawMouseActions.None,
-            SdlEventKind.KeyDown => RawMouseActions.None,
-            SdlEventKind.KeyUp => RawMouseActions.None,
-            SdlEventKind.TextInput => RawMouseActions.None,
-            SdlEventKind.DropBegin => RawMouseActions.None,
-            SdlEventKind.DropFile => RawMouseActions.None,
-            SdlEventKind.DropText => RawMouseActions.None,
-            SdlEventKind.DropComplete => RawMouseActions.None,
-            SdlEventKind.DropPosition => RawMouseActions.None,
+            SdlEventKind.MouseWheel => RawMouseActions.AbsoluteMove |
+                (ev.Delta.Y == 0 && ev.Delta.X != 0
+                    ? RawMouseActions.HorizontalWheelRotate
+                    : RawMouseActions.VerticalWheelRotate),
             _ => RawMouseActions.None
         };
+    }
+
+    private static bool IsExtendedSdlKey(int sdlKey)
+    {
+        return sdlKey is 127 // Delete
+            or 0x40000049 or 0x4000004A or 0x4000004B or 0x4000004D or 0x4000004E // Ins/Home/PgUp/End/PgDn
+            or 0x4000004F or 0x40000050 or 0x40000051 or 0x40000052 // Arrows
+            or 0x40000054 or 0x40000058 // KP Divide / KP Enter
+            or 0x400000E3 or 0x400000E4 or 0x400000E6 or 0x400000E7; // LWin/RWin/RCtrl/RAlt
+    }
+
+    public void SetAlwaysOnTop(bool alwaysOnTop)
+    {
+        Frame.Window?.SetAlwaysOnTop(alwaysOnTop);
+    }
+
+    public void SetMinMaxSize(int minWidth, int minHeight, int maxWidth, int maxHeight)
+    {
+        if (Frame.Window is not { } window)
+        {
+            return;
+        }
+
+        window.SetMinimumSize(minWidth, minHeight);
+        window.SetMaximumSize(maxWidth, maxHeight);
+    }
+
+    public void SetTextInputArea(int x, int y, int width, int height, int cursorOffset)
+    {
+        Frame.Window?.SetTextInputArea(x, y, width, height, cursorOffset);
     }
 
     private static RawMouseActions ButtonPress(Sdl.MouseButton button)
@@ -1679,7 +1725,14 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
 
     private static int WheelDelta(SdlEvent ev)
     {
-        return ev.Kind == SdlEventKind.MouseWheel ? (int)(ev.Delta.Y * 120) : 0;
+        if (ev.Kind != SdlEventKind.MouseWheel)
+        {
+            return 0;
+        }
+
+        return ev.Delta.Y == 0 && ev.Delta.X != 0
+            ? (int)Math.Round(ev.Delta.X * 120)
+            : (int)Math.Round(ev.Delta.Y * 120);
     }
 
     /// <summary>
@@ -1851,4 +1904,44 @@ public sealed class SdlPresentationSource : PresentationSource, IDisposable, IMo
             _frame.Continue = false;
         }
     }
+}
+
+/// <summary>Event arguments for SDL3 IME composition/preedit updates.</summary>
+[PublicAPI]
+public sealed class TextEditingEventArgs(string text, int start, int length) : EventArgs
+{
+    public string Text { get; } = text;
+
+    public int Start { get; } = start;
+
+    public int Length { get; } = length;
+}
+
+internal sealed class TextDropDataObject(string text) : IDataObject
+{
+    public object? GetData(string format) => GetData(format, autoConvert: true);
+
+    public object? GetData(Type format) => format == typeof(string) ? text : null;
+
+    public object? GetData(string format, bool autoConvert) =>
+        format == DataFormats.UnicodeText || format == DataFormats.Text || format == DataFormats.StringFormat ? text : null;
+
+    public bool GetDataPresent(string format) => GetDataPresent(format, autoConvert: true);
+
+    public bool GetDataPresent(Type format) => format == typeof(string);
+
+    public bool GetDataPresent(string format, bool autoConvert) =>
+        format == DataFormats.UnicodeText || format == DataFormats.Text || format == DataFormats.StringFormat;
+
+    public string[] GetFormats() => [DataFormats.UnicodeText, DataFormats.Text];
+
+    public string[] GetFormats(bool autoConvert) => GetFormats();
+
+    public void SetData(object? data) { }
+
+    public void SetData(string format, object? data) { }
+
+    public void SetData(Type format, object? data) { }
+
+    public void SetData(string format, object? data, bool autoConvert) { }
 }
