@@ -66,4 +66,24 @@ public sealed class HarfBuzzTests
             shaper.Shape("Hi", ShapeOptions.Default, new ShapedGlyph[4]));
         Assert.Equal("Nova.HarfBuzz.HarfBuzzShaper", ex.ObjectName);
     }
+
+    [Fact]
+    public void Shape_MemoryFaceDisposedBeforeShaper_ThrowsCleanlyWithoutUseAfterFree()
+    {
+        using FontConfigLibrary fc = new();
+        FontMatch match = fc.Match(new FontQuery("sans-serif"));
+        byte[] fontBytes = File.ReadAllBytes(match.FilePath);
+
+        using FreeTypeLibrary library = new();
+        FontFace face = library.OpenFace(fontBytes, match.FaceIndex);
+        using HarfBuzzShaper shaper = new(face);
+
+        ShapedGlyph[] glyphs = new ShapedGlyph[8];
+        Assert.True(shaper.Shape("Hi", 16, ShapeOptions.Default, glyphs) > 0);
+
+        // Dispose the memory-backed face BEFORE the shaper: shaper holds a deferred ref so
+        // MemoryPin stays valid until shaper.Dispose(), and Shape fails cleanly with ODE.
+        face.Dispose();
+        _ = Assert.Throws<ObjectDisposedException>(() => shaper.Shape("Hi", 16, ShapeOptions.Default, glyphs));
+    }
 }

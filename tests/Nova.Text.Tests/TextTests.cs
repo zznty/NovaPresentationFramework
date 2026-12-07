@@ -170,4 +170,71 @@ public sealed class TextTests
         atlas.Dispose();
         atlas.Dispose();
     }
+
+    [Fact]
+    public void TextShaper_ReusingFaceAcrossPixelSizes_ScalesAdvancesLinearly()
+    {
+        using TextShaper shaper = new();
+        Typeface typeface = ResolveSansSerif(shaper);
+
+        PositionedGlyph[] small = new PositionedGlyph[16];
+        PositionedGlyph[] large = new PositionedGlyph[16];
+        int c16 = shaper.Shape(typeface, "Hello", 16, ShapeOptions.Default, small);
+        int c32 = shaper.Shape(typeface, "Hello", 32, ShapeOptions.Default, large);
+
+        Assert.Equal(c16, c32);
+        Assert.True(c16 >= 5);
+        double w16 = small.Take(c16).Sum(g => g.Advance.Width);
+        double w32 = large.Take(c32).Sum(g => g.Advance.Width);
+        Assert.InRange(w32 / w16, 1.85, 2.15);
+        Assert.InRange(large[1].Origin.X / small[1].Origin.X, 1.85, 2.15);
+    }
+
+    [Fact]
+    public async Task FontFace_ConcurrentShapeAndRasterize_ProducesConsistentAdvances()
+    {
+        using TextShaper shaper = new();
+        Typeface typeface = ResolveSansSerif(shaper);
+
+        PositionedGlyph[] baseline = new PositionedGlyph[16];
+        int baseCount = shaper.Shape(typeface, "Hello", 16, ShapeOptions.Default, baseline);
+        double expectedWidth = baseline.Take(baseCount).Sum(g => g.Advance.Width);
+
+        uint glyphA = typeface.Face.GetGlyphIndex('A');
+        Task rasterTask = Task.Run(() =>
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                _ = typeface.Face.Rasterize(glyphA, 28 + (i % 8));
+            }
+        });
+
+        PositionedGlyph[] loopBuf = new PositionedGlyph[16];
+        for (int i = 0; i < 60; i++)
+        {
+            int count = shaper.Shape(typeface, "Hello", 16, ShapeOptions.Default, loopBuf);
+            double width = loopBuf.Take(count).Sum(g => g.Advance.Width);
+            Assert.Equal(expectedWidth, width, 3);
+        }
+
+        await rasterTask.ConfigureAwait(true);
+    }
+
+    [Fact]
+    public void Atlas_MaxPagesCap_EvictsInsteadOfGrowingUnbounded()
+    {
+        using var device = new VulkanDevice(NovaTestVulkan.DeviceOptions());
+        using IVulkanPresenter presenter = device.CreateOffscreenPresenter(new PixelSize(64, 64));
+        using GlyphAtlas atlas = new(presenter, new PixelSize(32, 32), maxPages: 2);
+        using TextShaper shaper = new();
+        Typeface typeface = ResolveSansSerif(shaper);
+
+        for (uint codepoint = 'A'; codepoint <= 'Z'; codepoint++)
+        {
+            uint glyph = typeface.Face.GetGlyphIndex(codepoint);
+            GlyphQuad quad = atlas.GetOrAdd(typeface.FaceId, typeface.Face, glyph, 20);
+            Assert.True(quad.Texture.IsValid);
+            Assert.True(atlas.PageCount <= 2, $"expected PageCount <= 2, got {atlas.PageCount}");
+        }
+    }
 }

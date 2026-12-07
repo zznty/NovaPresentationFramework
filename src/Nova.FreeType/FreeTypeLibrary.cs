@@ -11,6 +11,10 @@ public sealed partial class FreeTypeLibrary : IDisposable
 
     private readonly List<FontFace> _faces = [];
     private IntPtr _library;
+    private int _deferredFaces;
+
+    /// <summary>Library-wide lock serializing all FreeType and HarfBuzz-FT operations on this FT_Library.</summary>
+    public Lock SyncLock { get; } = new();
 
     internal bool IsDisposed { get; private set; }
 
@@ -23,55 +27,84 @@ public sealed partial class FreeTypeLibrary : IDisposable
 
     public FontFace OpenFace(string path, int faceIndex = 0)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentOutOfRangeException.ThrowIfNegative(faceIndex);
 
-        using var utf8Path = NativeUtf8.FromString(path);
-        int error = FT_New_Face(_library, utf8Path.Pointer, faceIndex, out IntPtr facePointer);
-        return error != 0
-            ? throw new FreeTypeException($"failed to open font face '{path}'.", error)
-            : CreateFace(facePointer);
+        lock (SyncLock)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            using var utf8Path = NativeUtf8.FromString(path);
+            int error = FT_New_Face(_library, utf8Path.Pointer, faceIndex, out IntPtr facePointer);
+            return error != 0
+                ? throw new FreeTypeException($"failed to open font face '{path}'.", error)
+                : CreateFace(facePointer);
+        }
     }
 
     public FontFace OpenFace(ReadOnlySpan<byte> memory, int faceIndex = 0)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(faceIndex);
 
         // Copy so the face never aliases caller-owned memory, then pin for the face lifetime.
         byte[] copy = memory.ToArray();
         var pin = GCHandle.Alloc(copy, GCHandleType.Pinned);
-        int error = FT_New_Memory_Face(_library, pin.AddrOfPinnedObject(), copy.Length, faceIndex, out IntPtr face);
-        if (error == 0)
+        lock (SyncLock)
         {
-            return CreateFace(face, pin);
-        }
+            if (IsDisposed)
+            {
+                pin.Free();
+                ObjectDisposedException.ThrowIf(true, this);
+            }
 
-        pin.Free();
-        throw new FreeTypeException("failed to open the in-memory font face.", error);
+            int error = FT_New_Memory_Face(_library, pin.AddrOfPinnedObject(), copy.Length, faceIndex, out IntPtr face);
+            if (error == 0)
+            {
+                return CreateFace(face, pin);
+            }
+
+            pin.Free();
+            throw new FreeTypeException("failed to open the in-memory font face.", error);
+        }
     }
 
     public void Dispose()
     {
-        if (IsDisposed)
+        lock (SyncLock)
         {
-            return;
-        }
+            if (IsDisposed)
+            {
+                return;
+            }
 
-        while (_faces.Count > 0)
+            while (_faces.Count > 0)
+            {
+                _faces[0].Dispose();
+            }
+
+            IsDisposed = true;
+            if (_library == IntPtr.Zero || _deferredFaces > 0)
+            {
+                return;
+            }
+
+            IgnoreResult(FT_Done_FreeType(_library));
+            _library = IntPtr.Zero;
+        }
+    }
+
+    internal void RegisterDeferredFace()
+    {
+        _deferredFaces++;
+    }
+
+    internal void ReleaseDeferredFace()
+    {
+        _deferredFaces--;
+        if (_deferredFaces == 0 && IsDisposed && _library != IntPtr.Zero)
         {
-            _faces[0].Dispose();
+            IgnoreResult(FT_Done_FreeType(_library));
+            _library = IntPtr.Zero;
         }
-
-        IsDisposed = true;
-        if (_library == IntPtr.Zero)
-        {
-            return;
-        }
-
-        IgnoreResult(FT_Done_FreeType(_library));
-        _library = IntPtr.Zero;
     }
 
     internal void Unregister(FontFace face)

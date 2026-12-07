@@ -16,6 +16,8 @@ public sealed unsafe partial class HarfBuzzShaper : IDisposable
 
     private IntPtr _font;
     private IntPtr _buffer;
+    private uint _lastPixelHeight;
+    private bool _faceRefHeld;
     private bool _disposed;
 
     public HarfBuzzShaper(FontFace face)
@@ -23,95 +25,142 @@ public sealed unsafe partial class HarfBuzzShaper : IDisposable
         ArgumentNullException.ThrowIfNull(face);
         Face = face;
 
-        // hb_ft_font_create_referenced shapes at the FT face's current pixel size;
-        // default to 16px when the face has no size set yet.
-        if (!face.HasPixelSize)
+        lock (face.SyncLock)
         {
-            face.SetPixelSize(16);
-        }
+            ObjectDisposedException.ThrowIf(!face.TryAddRef(), face);
 
-        _font = HbFtFontCreateReferenced(face.NativeFaceHandle);
-        if (_font == IntPtr.Zero)
-        {
-            throw new HarfBuzzException("failed to create the HarfBuzz font.");
-        }
+            _faceRefHeld = true;
+            try
+            {
+                // hb_ft_font_create_referenced shapes at the FT face's current pixel size;
+                // default to 16px when the face has no size set yet.
+                if (!face.HasPixelSize)
+                {
+                    face.SetPixelSize(16);
+                }
 
-        _buffer = HbBufferCreate();
-        if (_buffer != IntPtr.Zero)
-        {
-            return;
-        }
+                _lastPixelHeight = face.CurrentPixelHeight;
+                _font = HbFtFontCreateReferenced(face.NativeFaceHandle);
+                if (_font == IntPtr.Zero)
+                {
+                    throw new HarfBuzzException("failed to create the HarfBuzz font.");
+                }
 
-        HbFontDestroy(_font);
-        _font = IntPtr.Zero;
-        throw new HarfBuzzException("failed to create the HarfBuzz buffer.");
+                _buffer = HbBufferCreate();
+                if (_buffer == IntPtr.Zero)
+                {
+                    HbFontDestroy(_font);
+                    _font = IntPtr.Zero;
+                    throw new HarfBuzzException("failed to create the HarfBuzz buffer.");
+                }
+            }
+            catch
+            {
+                _faceRefHeld = false;
+                face.ReleaseRef();
+                throw;
+            }
+        }
     }
 
     public FontFace Face { get; }
 
     public int Shape(ReadOnlySpan<char> text, ShapeOptions options, Span<ShapedGlyph> destination)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        return ShapeCore(text, pixelSize: null, options, destination);
+    }
 
-        HbBufferClearContents(_buffer);
+    public int Shape(ReadOnlySpan<char> text, double pixelSize, ShapeOptions options, Span<ShapedGlyph> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pixelSize);
+        return ShapeCore(text, pixelSize, options, destination);
+    }
+
+    private int ShapeCore(ReadOnlySpan<char> text, double? pixelSize, ShapeOptions options, Span<ShapedGlyph> destination)
+    {
+        lock (Face.SyncLock)
         {
-            fixed (char* chars = text)
+            ObjectDisposedException.ThrowIf(_disposed || Face.IsDisposed, this);
+
+            if (pixelSize is { } requestedSize)
             {
-                HbBufferAddUtf16(_buffer, (ushort*)chars, text.Length, 0, -1);
-            }
-        }
-
-        HbBufferSetDirection(_buffer, options.RightToLeft ? DirectionRtl : DirectionLtr);
-        using var script = NativeUtf8.FromString(options.Script);
-        HbBufferSetScript(_buffer, HbScriptFromString(script.Pointer, -1));
-        using var language = NativeUtf8.FromString(options.Language);
-        HbBufferSetLanguage(_buffer, HbLanguageFromString(language.Pointer, -1));
-
-        HbShape(_font, _buffer, IntPtr.Zero, 0);
-
-        {
-            uint infoLength = 0;
-            uint positionLength = 0;
-            HbGlyphInfo* infos = HbBufferGetGlyphInfos(_buffer, &infoLength);
-            HbGlyphPosition* positions = HbBufferGetGlyphPositions(_buffer, &positionLength);
-            int count = Math.Min(destination.Length, (int)infoLength);
-            for (int i = 0; i < count; i++)
-            {
-                HbGlyphInfo info = infos[i];
-                HbGlyphPosition position = positions[i];
-                destination[i] = new ShapedGlyph(
-                    info.Codepoint,
-                    info.Cluster,
-                    new Point(position.XOffset * FontUnitsToPixels, position.YOffset * FontUnitsToPixels),
-                    new Size(position.XAdvance * FontUnitsToPixels, position.YAdvance * FontUnitsToPixels));
+                Face.SetPixelSize(requestedSize);
             }
 
-            return count;
+            uint currentHeight = Face.CurrentPixelHeight;
+            if (currentHeight != _lastPixelHeight)
+            {
+                HbFtFontChanged(_font);
+                _lastPixelHeight = currentHeight;
+            }
+
+            HbBufferClearContents(_buffer);
+            {
+                fixed (char* chars = text)
+                {
+                    HbBufferAddUtf16(_buffer, (ushort*)chars, text.Length, 0, -1);
+                }
+            }
+
+            HbBufferSetDirection(_buffer, options.RightToLeft ? DirectionRtl : DirectionLtr);
+            using var script = NativeUtf8.FromString(options.Script);
+            HbBufferSetScript(_buffer, HbScriptFromString(script.Pointer, -1));
+            using var language = NativeUtf8.FromString(options.Language);
+            HbBufferSetLanguage(_buffer, HbLanguageFromString(language.Pointer, -1));
+
+            HbShape(_font, _buffer, IntPtr.Zero, 0);
+
+            {
+                uint infoLength = 0;
+                uint positionLength = 0;
+                HbGlyphInfo* infos = HbBufferGetGlyphInfos(_buffer, &infoLength);
+                HbGlyphPosition* positions = HbBufferGetGlyphPositions(_buffer, &positionLength);
+                int count = Math.Min(destination.Length, (int)infoLength);
+                for (int i = 0; i < count; i++)
+                {
+                    HbGlyphInfo info = infos[i];
+                    HbGlyphPosition position = positions[i];
+                    destination[i] = new ShapedGlyph(
+                        info.Codepoint,
+                        info.Cluster,
+                        new Point(position.XOffset * FontUnitsToPixels, position.YOffset * FontUnitsToPixels),
+                        new Size(position.XAdvance * FontUnitsToPixels, position.YAdvance * FontUnitsToPixels));
+                }
+
+                return count;
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (Face.SyncLock)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        GC.SuppressFinalize(this);
-        if (_buffer != IntPtr.Zero)
-        {
-            HbBufferDestroy(_buffer);
-            _buffer = IntPtr.Zero;
-        }
+            _disposed = true;
+            GC.SuppressFinalize(this);
+            if (_buffer != IntPtr.Zero)
+            {
+                HbBufferDestroy(_buffer);
+                _buffer = IntPtr.Zero;
+            }
 
-        if (_font == IntPtr.Zero)
-        {
-            return;
-        }
+            if (_font != IntPtr.Zero)
+            {
+                HbFontDestroy(_font);
+                _font = IntPtr.Zero;
+            }
 
-        HbFontDestroy(_font);
-        _font = IntPtr.Zero;
+            if (_faceRefHeld)
+            {
+                _faceRefHeld = false;
+                Face.ReleaseRef();
+            }
+        }
     }
 
     ~HarfBuzzShaper()
@@ -122,6 +171,10 @@ public sealed unsafe partial class HarfBuzzShaper : IDisposable
     [LibraryImport(NativeLibrary, EntryPoint = "hb_ft_font_create_referenced")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial IntPtr HbFtFontCreateReferenced(IntPtr face);
+
+    [LibraryImport(NativeLibrary, EntryPoint = "hb_ft_font_changed")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial void HbFtFontChanged(IntPtr font);
 
     [LibraryImport(NativeLibrary, EntryPoint = "hb_font_destroy")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

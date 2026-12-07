@@ -13,25 +13,30 @@ namespace Nova.Text;
 public sealed class GlyphAtlas : IDisposable
 {
     private const int Padding = 1;
+    private const int DefaultMaxPages = 16;
 
     private readonly Dictionary<GlyphId, GlyphQuad> _quads = [];
     private readonly List<IGpuTexture> _pages = [];
+    private readonly int _maxPages;
     private bool _disposed;
     private int _shelfX;
     private int _shelfY;
     private int _shelfHeight;
 
-    public GlyphAtlas(IVulkanPresenter presenter, PixelSize pageSize)
+    public GlyphAtlas(IVulkanPresenter presenter, PixelSize pageSize, int maxPages = DefaultMaxPages)
     {
         ArgumentNullException.ThrowIfNull(presenter);
-        if (pageSize.Width < 32 || pageSize.Height < 32)
+        if (pageSize.Width <= Padding * 2 || pageSize.Height <= Padding * 2)
         {
-            throw new ArgumentOutOfRangeException(nameof(pageSize));
+            throw new ArgumentOutOfRangeException(nameof(pageSize), "Atlas page size must exceed padding.");
         }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxPages, 1);
 
         Presenter = presenter;
         PageSize = pageSize;
-        _pages.Add(CreatePage());
+        _maxPages = maxPages;
+        _pages.Add(CreatePage(PageSize));
     }
 
     public IVulkanPresenter Presenter { get; }
@@ -66,6 +71,24 @@ public sealed class GlyphAtlas : IDisposable
         return _quads.TryGetValue(id, out quad);
     }
 
+    /// <summary>Evicts all cached glyphs and frees extra GPU pages, resetting back to one fresh page.</summary>
+    public void Reset()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (IGpuTexture page in _pages)
+        {
+            Presenter.DestroyTexture(page.Handle);
+        }
+
+        _pages.Clear();
+        _quads.Clear();
+        PageCount = 0;
+        _shelfX = 0;
+        _shelfY = 0;
+        _shelfHeight = 0;
+        _pages.Add(CreatePage(PageSize));
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -81,14 +104,6 @@ public sealed class GlyphAtlas : IDisposable
 
         _pages.Clear();
         _quads.Clear();
-    }
-
-    private IGpuTexture CreatePage()
-    {
-        byte[] zeroed = new byte[checked(PageSize.Width * PageSize.Height)];
-        IGpuTexture page = Presenter.CreateTexture(new TextureUpload(PageSize, PixelFormat.R8Unorm, zeroed, PageSize.Width));
-        PageCount++;
-        return page;
     }
 
     private GlyphQuad CreateEmptyQuad()
@@ -138,6 +153,11 @@ public sealed class GlyphAtlas : IDisposable
     {
         if (cellWidth > PageSize.Width || cellHeight > PageSize.Height)
         {
+            if (_pages.Count >= _maxPages)
+            {
+                Reset();
+            }
+
             // Dedicated oversized page so large display glyphs never crash the renderer.
             PixelSize oversized = new(Math.Max(PageSize.Width, cellWidth), Math.Max(PageSize.Height, cellHeight));
             IGpuTexture dedicated = CreatePage(oversized);
@@ -165,7 +185,13 @@ public sealed class GlyphAtlas : IDisposable
                 continue;
             }
 
-            // The shelf row already starts at x = 0; start a new page.
+            // The shelf row already starts at x = 0; start a new page or evict if at capacity.
+            if (_pages.Count >= _maxPages)
+            {
+                Reset();
+                continue;
+            }
+
             _pages.Add(CreatePage(PageSize));
             _shelfX = 0;
             _shelfY = 0;

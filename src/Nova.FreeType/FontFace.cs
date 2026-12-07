@@ -20,9 +20,59 @@ public sealed unsafe partial class FontFace : IDisposable
     private const uint Os2Tag = ('O' << 24) | ('S' << 16) | ('/' << 8) | '2';
 
     private readonly Lock _faceLock = new();
+    private int _externalRefs;
+    private bool _disposed;
+    private bool _deferredRegistered;
 
     internal FontFace()
     {
+    }
+
+    /// <summary>Synchronization lock covering this face and its owning FreeType library.</summary>
+    public Lock SyncLock => Library?.SyncLock ?? _faceLock;
+
+    /// <summary>True once <see cref="Dispose"/> has been called on this face.</summary>
+    public bool IsDisposed => _disposed;
+
+    /// <summary>Last pixel height applied via <see cref="SetPixelSize(double)"/> or <see cref="Rasterize"/>.</summary>
+    public uint CurrentPixelHeight { get; private set; }
+
+    /// <summary>Acquires an external native reference (e.g. from HarfBuzz) so the pinned memory buffer stays valid until released.</summary>
+    public bool TryAddRef()
+    {
+        lock (SyncLock)
+        {
+            if (_disposed || NativeFaceHandle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            _externalRefs++;
+            return true;
+        }
+    }
+
+    /// <summary>Releases a reference previously acquired via <see cref="TryAddRef"/>.</summary>
+    public void ReleaseRef()
+    {
+        lock (SyncLock)
+        {
+            if (_externalRefs <= 0)
+            {
+                return;
+            }
+
+            _externalRefs--;
+            if (_externalRefs == 0 && _disposed)
+            {
+                ReleaseNativeResourcesLocked();
+                if (_deferredRegistered)
+                {
+                    _deferredRegistered = false;
+                    Library?.ReleaseDeferredFace();
+                }
+            }
+        }
     }
 
     private static readonly ConcurrentDictionary<nint, FontFace> s_live = new();
@@ -78,7 +128,7 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public uint GetGlyphIndex(uint codepoint)
     {
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             return FT_Get_Char_Index(NativeFaceHandle, codepoint);
@@ -87,7 +137,7 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public GlyphMetrics GetDesignMetrics(uint glyphIndex)
     {
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadNoBitmap | LoadNoScale) != 0)
@@ -110,7 +160,7 @@ public sealed unsafe partial class FontFace : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pixelSize);
 
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             uint pixelHeight = (uint)Math.Max(1, Math.Round(pixelSize, MidpointRounding.AwayFromZero));
@@ -126,6 +176,8 @@ public sealed unsafe partial class FontFace : IDisposable
 
                 loadFlags |= LoadColor;
             }
+
+            CurrentPixelHeight = pixelHeight;
 
             if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, loadFlags) != 0)
             {
@@ -209,7 +261,7 @@ public sealed unsafe partial class FontFace : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(emSize);
 
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             if (FT_Load_Glyph(NativeFaceHandle, glyphIndex, LoadNoBitmap | LoadNoScale) != 0)
@@ -234,7 +286,7 @@ public sealed unsafe partial class FontFace : IDisposable
                     Shift = 0,
                     Delta = 0
                 };
-                IntPtr outlinePtr = (IntPtr)face->Glyph + OutlineOffsetInGlyphSlot;
+                IntPtr outlinePtr = (IntPtr)(&face->Glyph->Outline);
                 int rc = FT_Outline_Decompose(outlinePtr, &funcs, (void*)GCHandle.ToIntPtr(handle));
                 return rc == 0 ? collector.Commands : [];
             }
@@ -244,8 +296,6 @@ public sealed unsafe partial class FontFace : IDisposable
             }
         }
     }
-
-    private const int OutlineOffsetInGlyphSlot = 200;
 
     private sealed class OutlineCollector(double scale)
     {
@@ -288,7 +338,7 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public bool TryGetTable(uint tag, out byte[] table)
     {
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             ulong length = 0;
@@ -322,25 +372,54 @@ public sealed unsafe partial class FontFace : IDisposable
 
     public void Dispose()
     {
-        lock (_faceLock)
+        lock (SyncLock)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
             if (NativeFaceHandle == IntPtr.Zero)
             {
                 return;
             }
 
-            if (Library is { IsDisposed: false })
+            Library?.Unregister(this);
+            UnregisterLive(this);
+
+            if (_externalRefs > 0)
             {
-                Library.Unregister(this);
-                UnregisterLive(this);
+                // Defer FT_Done_Face and MemoryPin.Free until external native holders (HarfBuzz)
+                // release their references, preventing native use-after-free on pinned bytes.
+                if (!_deferredRegistered)
+                {
+                    _deferredRegistered = true;
+                    Library?.RegisterDeferredFace();
+                }
+
+                return;
+            }
+
+            ReleaseNativeResourcesLocked();
+        }
+    }
+
+    private void ReleaseNativeResourcesLocked()
+    {
+        if (NativeFaceHandle != IntPtr.Zero)
+        {
+            if (Library is null || !Library.IsDisposed || _deferredRegistered)
+            {
                 IgnoreResult(FT_Done_Face(NativeFaceHandle));
             }
 
             NativeFaceHandle = IntPtr.Zero;
-            if (MemoryPin.IsAllocated)
-            {
-                MemoryPin.Free();
-            }
+        }
+
+        if (MemoryPin.IsAllocated)
+        {
+            MemoryPin.Free();
         }
     }
 
@@ -348,12 +427,13 @@ public sealed unsafe partial class FontFace : IDisposable
     {
         get
         {
-            if (NativeFaceHandle == IntPtr.Zero)
+            lock (SyncLock)
             {
-                return false;
-            }
+                if (_disposed || NativeFaceHandle == IntPtr.Zero)
+                {
+                    return false;
+                }
 
-            {
                 NativeFace* face = (NativeFace*)NativeFaceHandle;
                 return face->Size != 0 && ((NativeSize*)face->Size)->XScale != 0;
             }
@@ -362,7 +442,7 @@ public sealed unsafe partial class FontFace : IDisposable
 
     internal void SetPixelSize(uint pixelHeight)
     {
-        lock (_faceLock)
+        lock (SyncLock)
         {
             EnsureUsable();
             if (FT_Set_Pixel_Sizes(NativeFaceHandle, 0, pixelHeight) != 0 &&
@@ -370,6 +450,8 @@ public sealed unsafe partial class FontFace : IDisposable
             {
                 throw new FreeTypeException("failed to set the face pixel size.");
             }
+
+            CurrentPixelHeight = pixelHeight;
         }
     }
 
@@ -433,7 +515,7 @@ public sealed unsafe partial class FontFace : IDisposable
 
     private void EnsureUsable()
     {
-        ObjectDisposedException.ThrowIf(NativeFaceHandle == IntPtr.Zero, this);
+        ObjectDisposedException.ThrowIf(_disposed || NativeFaceHandle == IntPtr.Zero, this);
     }
 
     private static void IgnoreResult<T>(T _)
@@ -529,6 +611,18 @@ public sealed unsafe partial class FontFace : IDisposable
         public NativeBitmap Bitmap;
         public int BitmapLeft;
         public int BitmapTop;
+        public NativeOutline Outline;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeOutline
+    {
+        public ushort NumContours;
+        public ushort NumPoints;
+        public NativeVector* Points;
+        public byte* Tags;
+        public ushort* Contours;
+        public int Flags;
     }
 
     [StructLayout(LayoutKind.Sequential)]

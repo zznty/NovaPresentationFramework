@@ -43,9 +43,9 @@ public sealed class TextShaper : IDisposable
             return 0;
         }
 
-        typeface.Face.SetPixelSize(pixelSize);
         if (!_shapers.TryGetValue(typeface.FaceId, out HarfBuzzShaper? shaper))
         {
+            typeface.Face.SetPixelSize(pixelSize);
             shaper = new HarfBuzzShaper(typeface.Face);
             _shapers.Add(typeface.FaceId, shaper);
         }
@@ -55,7 +55,7 @@ public sealed class TextShaper : IDisposable
             ? stackalloc ShapedGlyph[StackShapeCapacity]
             : new ShapedGlyph[scratchCapacity];
 
-        int count = shaper.Shape(text, options, shaped);
+        int count = shaper.Shape(text, pixelSize, options, shaped);
         int written = Math.Min(count, destination.Length);
         int quantized = Math.Max(1, (int)Math.Round(pixelSize, MidpointRounding.AwayFromZero));
         Point origin = Point.Origin;
