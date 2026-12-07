@@ -198,13 +198,13 @@ public static class JournalValueSerializer
         }
 
         // Strip Version/Culture/PublicKeyToken so entries survive assembly version bumps.
-        int firstComma = typeName.IndexOf(',', StringComparison.Ordinal);
+        int firstComma = typeName.AsSpan().IndexOf(',');
         if (firstComma > 0)
         {
-            int secondComma = typeName.IndexOf(',', firstComma + 1);
-            if (secondComma > firstComma)
+            int relSecond = typeName.AsSpan(firstComma + 1).IndexOf(',');
+            if (relSecond >= 0)
             {
-                string simplified = typeName[..secondComma].Trim();
+                string simplified = typeName[..(firstComma + 1 + relSecond)].Trim();
                 return Type.GetType(simplified, throwOnError: false);
             }
         }
