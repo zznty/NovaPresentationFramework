@@ -110,7 +110,7 @@ jobs:
       # Version derives at pack time: 11.0.0-rc.1.<UTC-stamp>+g<sha> (.dirty
       # never appears here — the superproject tree is clean and artifacts/ is
       # gitignored). The pack's collectors fail fast unless all referenced
-      # projects produced outputs and exactly 36 top-level dlls were collected.
+      # projects produced outputs and exactly 37 top-level dlls were collected.
       - name: Pack bundle
         run: dotnet pack packaging/Nova.PresentationFramework/Nova.PresentationFramework.csproj -c Release -o artifacts/packages
 

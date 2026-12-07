@@ -10,9 +10,9 @@ csprojs from the submodule when the host slice lands.
 ## Fresh worktree setup — ONE command (REQUIRED reading)
 
 A clean worktree has a long, easy-to-get-wrong bootstrap: submodule init,
-the full 15-directory sparse cone, **9 case-alias symlinks** (Linux is
+the full 16-directory sparse cone, **9 case-alias symlinks** (Linux is
 case-sensitive and the csprojs reference differently-cased paths), the full
-17-patch series, and a strict build order where the theme assemblies
+registered patch series (see `patches/verify-series.sh`), and a strict build order where the theme assemblies
 (`PresentationFramework.Classic`, `PresentationUI`) must be built **before**
 any consumer (harness / tests / samples) — otherwise the consumer build
 **silently drops** those references (MSB3245 is only a warning) and the
@@ -615,10 +615,10 @@ workstream, 2026-08-20).
   `GCHandle` slots (which ARE reused after `Free`) would alias a
   stale context onto a new line; `DuceExports`/`DuceRuntime` handles
   deliberately stay pointer-keyed (per the DuceRuntime invariant).
-  Suite: `tests/Nova.LineServices.Tests` 41/41, Framework caret/RTL
+  Suite: `tests/Nova.LineServices.Tests`, Framework caret/RTL
   tests (TextFormatterCaretTests, WindowTextBlockRtlWrapTests).
-  Optimal-paragraph breaking is a deliberate v1 omission (greedy
-  wrapping only).
+  Optimal-paragraph breaking is implemented in `Nova.LineServices.KnuthPlass`
+  behind `LoCreateBreaks`.
 - `0008-window-hwnd-off-show.patch` — leftover `Window.cs` HWND **off
   Show** routes through `SdlPresentationSource` on Linux
   (`OperatingSystem.IsWindows()` gates, Windows path unchanged):
@@ -1213,19 +1213,6 @@ workstream, 2026-08-20).
   New patched file: `PresentationFramework/System/Windows/Shell/
   WindowChromeWorker.cs`, generated against the intermediate state after
   0001..0032.
-
--linux-journal-binaryformat.patch` — navigation journal state
-  serialization Linux guards (WPFGallery port, 2026-08-26). Navigating
-  (the journal's `DataStreams.Save`/`Load`) crashed the app with
-  FileNotFoundException for `System.Private.Windows.Core` — the
-  `BinaryFormatWriter.TryWriteFrameworkObject` / `NrbfDecoder` NRBF
-  serialization lives in the WindowsDesktop-only private assembly. Both the
-  save and the load sides now branch on `OperatingSystem.IsWindows()` and
-  fall back to the BinaryFormatter (the same fallback the code already uses
-  for unsupported types; the BinaryFormat types are never JIT-loaded on
-  Linux). New patched file: `PresentationFramework/MS/Internal/DataStreams.cs`
-  (previously unpatched), generated against the intermediate state after
-  0001..0029.
 
 - `0016-desktop-theme-ivt.patch` — single-owner hunk (one line) in
   `PresentationFramework/OtherAssemblyAttrs.cs`: adds

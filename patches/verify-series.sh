@@ -5,10 +5,12 @@
 #
 #  1. extracts a pristine archive of the pinned SHA (git archive, never
 #     touches the real submodule) into a temp dir
-#  2. applies 0001..0015 with STRAIGHT `git apply` (no --3way, no fuzz)
-#  3. diffs every patched file against the live submodule working tree
+#  2. verifies every patches/*.patch is registered in SERIES and synced with
+#     scripts/bootstrap-worktree.sh
+#  3. applies the full registered series with STRAIGHT `git apply` (no --3way, no fuzz)
+#  4. diffs every patched file against the live submodule working tree
 #     and prints a MATCH/DIFFER table
-#  4. exits non-zero on any failed apply or any DIFFER
+#  5. exits non-zero on any unregistered patch, failed apply, or DIFFER
 #
 # Dependency-light: bash + git + diff. Cleans up its temp dir on exit.
 set -u
@@ -93,6 +95,30 @@ SERIES=(
 
 fail=0
 
+# 0. Guard against unregistered patch files and SERIES drift with bootstrap-worktree.sh.
+for pfile in "$PATCH_DIR"/*.patch; do
+    [ -f "$pfile" ] || continue
+    base="$(basename "$pfile" .patch)"
+    found=0
+    for registered in "${SERIES[@]}"; do
+        if [ "$registered" = "$base" ]; then
+            found=1
+            break
+        fi
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "verify-series: UNREGISTERED patch file patches/$base.patch (not in SERIES)" >&2
+        fail=1
+    fi
+done
+
+bootstrap_series="$(sed -n '/^SERIES=(/,/^)/p' "$REPO_ROOT/scripts/bootstrap-worktree.sh" | grep -E '^[[:space:]]+[0-9]{4}-[a-z0-9-]+$' | sed 's/^[[:space:]]*//')"
+verify_series="$(printf '%s\n' "${SERIES[@]}")"
+if [ "$bootstrap_series" != "$verify_series" ]; then
+    echo "verify-series: SERIES in patches/verify-series.sh differs from scripts/bootstrap-worktree.sh" >&2
+    fail=1
+fi
+
 # 1. Pristine tree at the pinned SHA.
 PIN="$(grep -oE '[0-9a-f]{40}' "$PATCH_DIR/UPSTREAM.txt" | head -1)"
 if [ -z "$PIN" ]; then
@@ -113,7 +139,7 @@ git -C "$TMPDIR_VERIFY" add -A >/dev/null 2>&1
 git -C "$TMPDIR_VERIFY" -c user.email=v@v -c user.name=v commit -qm base
 
 # 2. Apply the full series in order, straight.
-echo "== applying $SERIES from pristine (straight git apply) =="
+echo "== applying ${#SERIES[@]} patches from pristine (straight git apply) =="
 for name in "${SERIES[@]}"; do
     if git -C "$TMPDIR_VERIFY" apply "$PATCH_DIR/$name.patch" >/dev/null 2>&1; then
         echo "  OK   $name"

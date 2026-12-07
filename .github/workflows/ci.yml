@@ -22,7 +22,7 @@ env:
 
 jobs:
   build-test:
-    name: Build + 19 suites + harness + pack (lavapipe)
+    name: Build + 22 suites + harness + pack (lavapipe)
     # ubuntu-26.04 (public preview) is no longer required. The ICU 78 version-band
     # pin now lives in tools/Nova.Classification.Generator, which CI does not run:
     # the tables it produces are committed and Nova.Classification.Tests validates
@@ -107,9 +107,9 @@ jobs:
       # project builds its own ordinary project references (proven: pack
       # succeeded with WindowsFormsIntegration's bin+obj deleted — it is
       # referenced ONLY by the pack project, and pack compiled it itself;
-      # the nupkg still carried all 36 top-level dlls), while the WPF
+      # the nupkg still carried all 37 top-level dlls), while the WPF
       # implementation outputs come from the bootstrap build. This exercises
-      # the meta-package collectors and their fail-fast counts (36-dll
+      # the meta-package collectors and their fail-fast counts (37-dll
       # contract, per-TFM) on every PR, so pack regressions cannot first
       # appear at publish time.
       - name: Pack bundle (contract smoke)

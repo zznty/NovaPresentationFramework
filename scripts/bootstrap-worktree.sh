@@ -93,14 +93,9 @@ SERIES=(
     0062-linux-hunspell-speller
     0063-linux-accent-color
     0064-linux-window-topmost-modal
-
-
-
-
-
 )
 
-# The full 15-directory sparse cone (patches/README.md "Fresh worktree setup").
+# The full 16-directory sparse cone (patches/README.md "Fresh worktree setup").
 CONE=(
     eng/WpfArcadeSdk
     src/Microsoft.DotNet.Wpf/cycle-breakers
@@ -135,7 +130,7 @@ ALIASES=(
     "Packaging|src/Microsoft.DotNet.Wpf/src/ReachFramework/packaging"
 )
 
-# 19 test suites, run SEQUENTIALLY (parallel Vulkan aborts Nova.Text on Xe).
+# 22 test suites, run SEQUENTIALLY (parallel Vulkan aborts Nova.Text on Xe).
 TESTS=(
     tests/Nova.Framework.Tests/Nova.Framework.Tests.csproj
     tests/Nova.Sdl.Tests/Nova.Sdl.Tests.csproj
@@ -154,6 +149,9 @@ TESTS=(
     tests/Nova.FontConfig.Tests/Nova.FontConfig.Tests.csproj
     tests/Nova.FreeType.Tests/Nova.FreeType.Tests.csproj
     tests/Nova.HarfBuzz.Tests/Nova.HarfBuzz.Tests.csproj
+    tests/Nova.Hunspell.Tests/Nova.Hunspell.Tests.csproj
+    tests/Nova.Imaging.Tests/Nova.Imaging.Tests.csproj
+    tests/Nova.Serialization.Tests/Nova.Serialization.Tests.csproj
     tests/Nova.DesktopTheme.Tests/Nova.DesktopTheme.Tests.csproj
     tests/Nova.DesktopTheme.Host.Tests/Nova.DesktopTheme.Host.Tests.csproj
 )
@@ -173,6 +171,8 @@ BUILD_ORDER=(
     "third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Themes/PresentationFramework.Aero2/PresentationFramework.Aero2.csproj"
     "third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/Themes/PresentationFramework.Fluent/PresentationFramework.Fluent.csproj"
     "third_party/dotnet-wpf/src/Microsoft.DotNet.Wpf/src/PresentationUI/PresentationUI.csproj"
+    "src/WindowsFormsIntegration/WindowsFormsIntegration.csproj"
+    "src/Nova.DesktopTheme.Host/Nova.DesktopTheme.Host.csproj"
     "samples/ControlProbeHarness/ControlProbeHarness.csproj"
     "samples/Nova.Smoke/Nova.Smoke.csproj"
     "samples/Nova.XamlSample/Nova.XamlSample.csproj"

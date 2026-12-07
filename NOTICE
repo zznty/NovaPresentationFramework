@@ -43,9 +43,10 @@ a single product.
   (`Nova.FreeType`), consumed under the FTL option, never the GPLv2
   dual-license option.
 - **fontconfig** (MIT) — font discovery and matching (`Nova.FontConfig`).
-- **ICU**, `libicuuc` (Unicode-DFS) — `Nova.Classification` binds the
-  versioned ICU 78 symbols (`u_*_78`). A system package; the same ICU major
-  the .NET runtime itself pins.
+- **ICU**, `libicuuc` (Unicode-DFS) — offline build-time generator only
+  (`tools/Nova.Classification.Generator` binds ICU 78 `u_*_78` symbols to emit
+  the committed embedded JSON tables in `src/Nova.Classification/Resources/`).
+  The runtime `Nova.Classification` assembly does not bind to ICU.
 - **Hunspell** (tri-licensed: LGPL-2.1 / GPL-2 / MPL-1.1) — spell-checking
   (`Nova.Hunspell`), consumed under the **MPL 1.1** option and dynamically
   loaded from the system `libhunspell-1.7` (the Firefox model). Never
