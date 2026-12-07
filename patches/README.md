@@ -322,6 +322,10 @@ workstream, 2026-08-20).
   projects (PresentationCore / PresentationFramework / WindowsBase).
 - **Do not vendor WpfGfx.** No native code, no wpfgfx build, no DXVK/Skia.
 - The submodule is never added as a solution folder of native projects.
+- `0063-linux-accent-color.patch` — Plumb HostTheme.AccentColorRef into WPF AccentColorHelper on Linux.
+  Patched files:
+  `src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/AccentColorHelper.cs`, generated against the intermediate state after 0062-linux-hunspell-speller.
+
 - `0062-linux-hunspell-speller.patch` — Wire Nova.Hunspell into WPF SpellerInteropBase on Linux.
   Patched files:
   `src/Microsoft.DotNet.Wpf/src/PresentationFramework/PresentationFramework.csproj`,

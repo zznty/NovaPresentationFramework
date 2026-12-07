@@ -39,7 +39,7 @@ public sealed class GtkThemeDictionary : ResourceDictionary, IReadOnlyCollection
         // state in this runtime (the exact mechanism is still open). The
         // instant setters guarantee the correct state colors; the generator
         // stays for when the animation path is fixed.
-        if (Environment.GetEnvironmentVariable("NOVA-THEME-ANIMATIONS") is not null)
+        if (Environment.GetEnvironmentVariable("NOVA_THEME_ANIMATIONS") is not null)
         {
             TransitionAnimations.Apply(templates, DesktopThemeHost.Metrics, this);
         }

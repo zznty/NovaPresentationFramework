@@ -152,7 +152,7 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
             colors[slot] = color.ToColorRef();
         }
 
-        SystemFontMetrics? font = ToFontMetrics(merged.FontFamily, merged.FontPointSize, merged.FontWeight);
+        SystemFontMetrics? font = ToFontMetrics(merged.FontFamily, merged.FontPointSize, merged.FontWeight, merged.PixelsPerInch ?? 96);
         return new DesktopPalette(colors, font, merged.PixelsPerInch, merged.AccentColorRef, merged.IsDark);
     }
 
@@ -211,15 +211,16 @@ public sealed class DesktopThemeApplier(IReadOnlyList<IThemeSource> sources)
         }
     }
 
-    private static SystemFontMetrics? ToFontMetrics(string? family, int? pointSize, int? weight)
+    private static SystemFontMetrics? ToFontMetrics(string? family, int? pointSize, int? weight, int dpi)
     {
         if (string.IsNullOrWhiteSpace(family))
         {
             return null;
         }
 
-        // LOGFONT height from point size: lfHeight = -MulDiv(pointSize, LOGPIXELSY(96), 72).
-        int height = -MulDiv(pointSize ?? 10, 96, 72);
+        // LOGFONT height from point size: lfHeight = -MulDiv(pointSize, LOGPIXELSY, 72).
+        int effectiveDpi = dpi > 0 ? dpi : 96;
+        int height = -MulDiv(pointSize ?? 10, effectiveDpi, 72);
         return new SystemFontMetrics(family, height, weight ?? 400);
     }
 

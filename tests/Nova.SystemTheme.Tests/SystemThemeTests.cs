@@ -170,4 +170,37 @@ public sealed class SystemThemeTests
             HostTheme.SetTheme(null);
         }
     }
+
+    [Fact]
+    public void DarkThemeAndAccentColor_FollowProviderAndWheelScrollLinesDefaultsTo3()
+    {
+        Assert.Equal(3, HostTheme.GetIntParameter(0x0068)); // SPI_GETWHEELSCROLLLINES
+        Assert.Equal(1, HostTheme.GetIntParameter(0x2006)); // SPI_GETCARETWIDTH
+        Assert.True(HostTheme.GetBoolParameter(0x1042));    // SPI_GETCLIENTAREAANIMATION
+
+        try
+        {
+            HostTheme.SetProvider(new DarkAccentMetrics(isDark: true, accentColorRef: 0x00112233));
+            Assert.False(HostTheme.IsLightTheme);
+            Assert.Equal(0x00112233, HostTheme.AccentColorRef);
+
+            HostTheme.SetProvider(new DarkAccentMetrics(isDark: false, accentColorRef: null));
+            Assert.True(HostTheme.IsLightTheme);
+            Assert.Null(HostTheme.AccentColorRef);
+        }
+        finally
+        {
+            HostTheme.SetProvider(null);
+        }
+    }
+
+    private sealed class DarkAccentMetrics(bool? isDark, int? accentColorRef) : IHostMetrics
+    {
+        public int PixelsPerInch => 96;
+        public int DoubleClickTime => 500;
+        public void GetWorkArea(out int left, out int top, out int right, out int bottom) { left = 0; top = 0; right = 1920; bottom = 1080; }
+        public int GetSystemMetric(int index) => 0;
+        public bool? IsDarkTheme => isDark;
+        public int? AccentColorRef => accentColorRef;
+    }
 }

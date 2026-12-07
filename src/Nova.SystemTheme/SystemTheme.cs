@@ -155,16 +155,22 @@ public static class HostTheme
 
     public static bool GetBoolParameter(int action)
     {
-        _ = action;
-        return false;
+        return action switch
+        {
+            0x1042 => true, // SPI_GETCLIENTAREAANIMATION
+            _ => false
+        };
     }
 
     public static int GetIntParameter(int action)
     {
-        // SPI_GETCARETWIDTH (0x2006): Linux has no Win32 caret-width setting; a 1px caret
-        // matches the WPF default (SystemParameters.CaretWidth drives the visible caret
-        // width). Everything else stays 0.
-        return action == 0x2006 ? 1 : 0;
+        return action switch
+        {
+            0x0068 => 3, // SPI_GETWHEELSCROLLLINES (Win32/WPF default = 3 lines per notch)
+            0x006C => 3, // SPI_GETWHEELSCROLLCHARS
+            0x2006 => 1, // SPI_GETCARETWIDTH (1px visible caret)
+            _ => 0
+        };
     }
 
     public static void GetWorkArea(out int left, out int top, out int right, out int bottom)
@@ -260,8 +266,11 @@ public static class HostTheme
     /// <summary>Win32 <c>SPI_GETHIGHCONTRAST</c>. Linux default is off.</summary>
     public static bool IsHighContrast => false;
 
-    /// <summary>The desktop theme is light (no Windows personalization on Linux).</summary>
-    public static bool IsLightTheme => true;
+    /// <summary>True when the desktop theme is light (follows <see cref="IHostMetrics.IsDarkTheme"/> when provided).</summary>
+    public static bool IsLightTheme => !(Provider?.IsDarkTheme ?? false);
+
+    /// <summary>Desktop accent color as Win32 <c>COLORREF</c> (0x00BBGGRR), or <see langword="null"/> when unset.</summary>
+    public static int? AccentColorRef => Provider?.AccentColorRef;
 
     /// <summary>
     /// Win32 <c>IsThemeActive</c> (uxtheme visual-styles ABI). True only when a themed

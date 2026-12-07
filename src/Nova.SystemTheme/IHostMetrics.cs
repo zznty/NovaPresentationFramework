@@ -38,4 +38,10 @@ public interface IHostMetrics
     /// to keep the hardcoded Classic metrics.
     /// </summary>
     public NonClientMetrics? NonClient => null;
+
+    /// <summary>Optional dark-mode signal from the desktop environment (<c>null</c> = unknown/light).</summary>
+    public bool? IsDarkTheme => null;
+
+    /// <summary>Optional Win32 <c>COLORREF</c> (0x00BBGGRR) desktop accent color (<c>null</c> = default).</summary>
+    public int? AccentColorRef => null;
 }

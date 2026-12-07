@@ -46,4 +46,8 @@ public sealed class DesktopThemeProvider(IHostMetrics inner, DesktopPalette pale
     public NonClientMetrics? NonClient => Palette.Font is SystemFontMetrics font
         ? DesktopPalette.ToNonClientMetrics(font)
         : null;
+
+    public bool? IsDarkTheme => Palette.IsDark ?? inner.IsDarkTheme;
+
+    public int? AccentColorRef => Palette.AccentColorRef ?? inner.AccentColorRef;
 }
